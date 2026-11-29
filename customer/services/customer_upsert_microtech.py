@@ -188,7 +188,18 @@ class CustomerUpsertMicrotechService(BaseService):
         shared_postal_record = self._same_address(shipping, billing)
         shipping_contact_number = _to_int(shipping.erp_asp_nr)
         billing_contact_number = _to_int(billing.erp_asp_nr)
-        if shared_postal_record and shipping is not billing and shipping_contact_number != billing_contact_number:
+        same_microtech_address = shared_postal_record or (
+            shipping_sub_number is not None and shipping_sub_number == billing_sub_number
+        )
+        contact_fields = ("title", "first_name", "last_name", "department", "email", "phone")
+        different_person = any(
+            _to_str(getattr(shipping, field)).casefold()
+            != _to_str(getattr(billing, field)).casefold()
+            for field in contact_fields
+        )
+        if same_microtech_address and shipping is not billing and (
+            shipping_contact_number != billing_contact_number or different_person
+        ):
             raise ValueError(
                 "Liefer- und Rechnungsadresse zeigen auf dieselbe microtech-Anschrift, "
                 "aber auf unterschiedliche Ansprechpartner. microtech kann dort nur einen "
@@ -262,24 +273,43 @@ class CustomerUpsertMicrotechService(BaseService):
                 target_scope="billing_address",
             )
 
-        # A Vorgang is created with only the customer number.  Microtech then
-        # resolves the contact from the address's default contact, so a manual
-        # customer-merge assignment must replace any older default instead of
-        # leaving the first contact active alongside the selected one.
+        # Postal upserts write contact details with isDefault=False. Read the
+        # current COM state after both upserts, remove every previous default,
+        # and only then activate the selected contact for each postal address.
         synced_contact_pairs = {
             (shipping_ans_nr, _to_int(shipping.erp_asp_nr)),
             (billing_ans_nr, _to_int(billing.erp_asp_nr)),
         }
+        current_customer = self._customer_from_result(client.request_customer(erp_nr))
         for address_sub_number, selected_contact_number in synced_contact_pairs:
             if preserve_unmapped_contacts and selected_contact_number is None:
                 continue
+            remote_address = next(
+                (item for item in current_customer.get("addresses") or []
+                 if _to_int(item.get("addressSubNumber")) == address_sub_number),
+                None,
+            )
+            if remote_address is None:
+                raise ValueError(f"microtech-Anschrift {address_sub_number} fehlt nach dem Upsert.")
+            if selected_contact_number is not None and not any(
+                _to_int(item.get("contactNumber")) == selected_contact_number
+                for item in remote_address.get("contacts") or []
+            ):
+                raise ValueError(
+                    f"Ansprechpartner {selected_contact_number} gehört in microtech nicht zu AnsNr {address_sub_number}."
+                )
             self._clear_existing_default_contact_flags(
                 client=client,
                 address_number=address_number,
-                customer=existing_customer,
+                customer=current_customer,
                 address_sub_number=address_sub_number,
                 selected_contact_number=selected_contact_number,
             )
+            if selected_contact_number is not None:
+                client.update_contact_person(
+                    address_number, address_sub_number, selected_contact_number,
+                    {"isDefault": True},
+                )
 
         self._clear_existing_default_flags(
             client=client,
@@ -313,6 +343,25 @@ class CustomerUpsertMicrotechService(BaseService):
                 "microtech hat die Standardanschriften nicht wie zugeordnet gespeichert: "
                 f"Lieferung/Rechnung {actual_defaults}, erwartet {expected_defaults}."
             )
+        for address_sub_number, selected_contact_number in synced_contact_pairs:
+            if preserve_unmapped_contacts and selected_contact_number is None:
+                continue
+            remote_address = next(
+                (item for item in remote_customer.get("addresses") or []
+                 if _to_int(item.get("addressSubNumber")) == address_sub_number),
+                None,
+            )
+            actual_contacts = {
+                _to_int(item.get("contactNumber"))
+                for item in (remote_address or {}).get("contacts") or []
+                if item.get("isDefault")
+            }
+            expected_contacts = ({selected_contact_number} if selected_contact_number is not None else set())
+            if actual_contacts != expected_contacts:
+                raise ValueError(
+                    f"microtech hat an AnsNr {address_sub_number} mehrere oder den falschen "
+                    "Standard-Ansprechpartner gespeichert."
+                )
 
         shopware_updated = False
         if is_new_customer:
@@ -403,6 +452,7 @@ class CustomerUpsertMicrotechService(BaseService):
                 else "billing_contact" if target_scope == "billing_address" else ""
             ),
             create_if_unmapped=created_postal_record,
+            is_default=False,
         )
         return resolved_sub_number
 

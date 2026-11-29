@@ -4,7 +4,7 @@ import subprocess
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import skipUnless
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.test import RequestFactory, SimpleTestCase
 
@@ -1111,6 +1111,9 @@ class ShopwareCustomerMergeViewTest(SimpleTestCase):
         service_class.return_value.cleanup_django_source_after_merge.return_value = {
             "status": "deleted", "orders_moved": 2, "addresses_moved": 1,
         }
+        service_class.return_value.reconcile_default_contacts_after_merge.return_value = {
+            "status": "synced", "customer_number": "10002",
+        }
         result = customer_merge_shopware_api(self.request({
             "action": "execute", "keep_sw_id": "b" * 32, "delete_sw_id": "a" * 32,
             "operation_id": "c" * 32, "preview_token": "snapshot",
@@ -1125,6 +1128,8 @@ class ShopwareCustomerMergeViewTest(SimpleTestCase):
             source_erp_nr="10001", target_erp_nr="10002",
         )
         self.assertEqual(json.loads(result.content)["djangoCleanup"]["status"], "deleted")
+        self.assertEqual(json.loads(result.content)["microtechContactSync"]["status"], "synced")
+        service_class.return_value.reconcile_default_contacts_after_merge.assert_called_once()
 
     @patch("customer.views.ShopwareCustomerMergeService")
     def test_status_uses_get_without_starting_an_operation(self, service_class):
@@ -1144,6 +1149,9 @@ class ShopwareCustomerMergeViewTest(SimpleTestCase):
         service_class.return_value.cleanup_django_source_after_merge.return_value = {
             "status": "already_removed", "orders_moved": 0, "addresses_moved": 0,
         }
+        service_class.return_value.reconcile_default_contacts_after_merge.side_effect = ValueError(
+            "Bitte die Ansprechpartner zuordnen."
+        )
         result = customer_merge_shopware_api(self.request(
             method="get", query="?action=status&operation_id=" + "c" * 32,
         ))
@@ -1154,6 +1162,7 @@ class ShopwareCustomerMergeViewTest(SimpleTestCase):
             source_sw_id="a" * 32, target_sw_id="b" * 32,
             source_erp_nr="", target_erp_nr="",
         )
+        self.assertEqual(json.loads(result.content)["microtechContactSync"]["status"], "needs_mapping")
 
     @patch("customer.views.ShopwareCustomerMergeService")
     def test_permission_denied_before_any_plugin_call(self, service_class):
@@ -1458,6 +1467,7 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
             customer=customer,
             api_id="b" * 32,
             erp_ans_nr=3,
+            erp_asp_nr=2,
         )
         address_model.objects.select_related.return_value.filter.return_value.first.return_value = address
         customer_model.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
@@ -1469,6 +1479,19 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
                 "attributes": {"addresses": [{"id": "b" * 32}]},
             }],
         }
+        microtech_client = microtech_connection.return_value.__enter__.return_value
+        microtech_client.request_customer.side_effect = [
+            {"customer": {"addresses": [{"addressSubNumber": 3, "contacts": [
+                {"contactNumber": 1, "isDefault": True},
+                {"contactNumber": 2, "isDefault": False},
+                {"contactNumber": 3, "isDefault": True},
+            ]}]}},
+            {"customer": {"defaultBillingAddressNumber": 3, "addresses": [{"addressSubNumber": 3, "contacts": [
+                {"contactNumber": 1, "isDefault": False},
+                {"contactNumber": 2, "isDefault": True},
+                {"contactNumber": 3, "isDefault": False},
+            ]}]}},
+        ]
 
         result = CustomerSyncDirectionService().set_address_default(
             erp_nr="10001", django_address_id=42, role="billing",
@@ -1483,9 +1506,55 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
             "10001",
             {"defaultBillingAddressNumber": 3},
         )
+        self.assertEqual(microtech_client.update_contact_person.call_args_list, [
+            call(10001, 3, 1, {"isDefault": False}),
+            call(10001, 3, 3, {"isDefault": False}),
+            call(10001, 3, 2, {"isDefault": True}),
+        ])
         customer.addresses.update.assert_called_once_with(is_invoice=False)
         customer.addresses.filter.assert_called_once_with(erp_ans_nr=3)
         customer.addresses.filter.return_value.update.assert_called_once_with(is_invoice=True)
+
+
+class ShopwareMergeContactReconciliationTest(SimpleTestCase):
+    @patch("customer.services.customer_merge.CustomerSyncDirectionService")
+    @patch("customer.services.customer_merge.Customer")
+    def test_verified_merge_syncs_both_default_contacts(self, customer_model, sync_class):
+        billing = MagicMock(pk=21, erp_ans_nr=2, erp_asp_nr=1)
+        shipping = MagicMock(pk=22, erp_ans_nr=3, erp_asp_nr=4)
+        customer = MagicMock(erp_nr="10002")
+        customer.addresses.filter.side_effect = lambda **kwargs: (
+            [billing] if kwargs["api_id__iexact"] == "c" * 32 else [shipping]
+        )
+        customer_model.objects.filter.return_value.first.return_value = customer
+        result = ShopwareCustomerMergeService().reconcile_default_contacts_after_merge({
+            "targetId": "b" * 32,
+            "defaultBillingAddressId": "c" * 32,
+            "defaultShippingAddressId": "d" * 32,
+        })
+        self.assertEqual(result["status"], "synced")
+        self.assertEqual(sync_class.return_value.set_address_default.call_args_list, [
+            call(erp_nr="10002", django_address_id=21, role="billing", follow_shopware=True),
+            call(erp_nr="10002", django_address_id=22, role="shipping", follow_shopware=True),
+        ])
+
+    @patch("customer.services.customer_merge.CustomerSyncDirectionService")
+    @patch("customer.services.customer_merge.Customer")
+    def test_conflicting_contacts_on_one_anschrift_block_remote_writes(self, customer_model, sync_class):
+        billing = MagicMock(pk=21, erp_ans_nr=2, erp_asp_nr=1)
+        shipping = MagicMock(pk=22, erp_ans_nr=2, erp_asp_nr=4)
+        customer = MagicMock(erp_nr="10002")
+        customer.addresses.filter.side_effect = lambda **kwargs: (
+            [billing] if kwargs["api_id__iexact"] == "c" * 32 else [shipping]
+        )
+        customer_model.objects.filter.return_value.first.return_value = customer
+        with self.assertRaisesRegex(ValueError, "verschiedenen Ansprechpartnern"):
+            ShopwareCustomerMergeService().reconcile_default_contacts_after_merge({
+                "targetId": "b" * 32,
+                "defaultBillingAddressId": "c" * 32,
+                "defaultShippingAddressId": "d" * 32,
+            })
+        sync_class.assert_not_called()
 
 
 class CustomerMergeDjangoMutationViewTest(SimpleTestCase):
@@ -2232,6 +2301,22 @@ assert.equal(elements.get('sw-merge-modal').open, true, 'The success message rem
 runScheduledTimers();
 assert.equal(elements.get('sw-merge-modal').open, false);
 assert.equal(getRefreshCount(), 1);
+''')
+
+    def test_merge_shows_unresolved_microtech_contact_mapping(self):
+        self.run_js(r'''
+openShopwareMergeModal();
+swMergePending = {action: 'execute', ...swMergeSelection(), operation_id: 'c'.repeat(32), preview_token: 'x'};
+completeShopwareMerge({operationId: swMergePending.operation_id,
+  sourceId: swMergePending.delete_sw_id, targetId: swMergePending.keep_sw_id,
+  addressesMoved: 1, ordersMoved: 1, credentialsCopied: false,
+  djangoCleanup: {status: 'deleted'},
+  microtechContactSync: {status: 'needs_mapping', message: 'Ansprechpartner zuordnen.'}});
+assert.ok(elements.get('sw-merge-result').innerHTML.includes('Ansprechpartner zuordnen'));
+assert.ok(elements.get('sw-merge-result').innerHTML.includes('Status prüfen'));
+assert.ok(swMergePending, 'Keep the operation ID for retry after correcting the mapping');
+runScheduledTimers();
+assert.equal(elements.get('sw-merge-modal').open, true);
 ''')
 
 

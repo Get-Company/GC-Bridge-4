@@ -164,6 +164,18 @@ class OrderSyncWorkflowService(BaseService):
                 )
         shipping, billing = self._resolve_addresses(workflow.order)
         ship, bill = mappings["shipping"], mappings["billing"]
+        shared_postal = (
+            ship["ans_nr"] is not None and ship["ans_nr"] == bill["ans_nr"]
+        ) or self._same_address(shipping, billing)
+        if shared_postal and (
+            (ship["asp_nr"] is not None and bill["asp_nr"] is not None
+             and ship["asp_nr"] != bill["asp_nr"])
+            or not self._same_contact(shipping, billing)
+        ):
+            raise ValueError(
+                "Liefer- und Rechnungsadresse verwenden dieselbe Microtech-Anschrift "
+                "mit verschiedenen Ansprechpartnern. Bitte zuerst die Zuordnung korrigieren."
+            )
         if (
             ship["address_id"] != bill["address_id"]
             and ship["ans_nr"] is not None
@@ -628,6 +640,19 @@ class OrderSyncWorkflowService(BaseService):
             raise ValueError("Order hat keinen Kunden zum Synchronisieren.")
 
         shipping, billing = self._resolve_addresses(order)
+        shared_postal = (
+            shipping.erp_ans_nr is not None
+            and shipping.erp_ans_nr == billing.erp_ans_nr
+        ) or self._same_address(shipping, billing)
+        if shared_postal and (
+            (shipping.erp_asp_nr is not None and billing.erp_asp_nr is not None
+             and shipping.erp_asp_nr != billing.erp_asp_nr)
+            or not self._same_contact(shipping, billing)
+        ):
+            raise ValueError(
+                "Liefer- und Rechnungsadresse verwenden dieselbe Microtech-Anschrift "
+                "mit verschiedenen Ansprechpartnern. Bitte zuerst die Zuordnung korrigieren."
+            )
         erp_nr = (order.customer.erp_nr or "").strip()
         address_number = _to_int(erp_nr)
         if address_number is None:
@@ -1047,6 +1072,26 @@ class OrderSyncWorkflowService(BaseService):
                     "microtech hat die Standardanschriften nicht wie zugeordnet gespeichert: "
                     f"Lieferung/Rechnung {actual}, erwartet {expected}."
                 )
+            for role in ("shipping", "billing"):
+                address_sub_number = self._target_contact_address_sub_number(workflow, role=role)
+                selected_contact_number = self._target_contact_number(workflow, role=role)
+                if address_sub_number is None or selected_contact_number is None:
+                    continue
+                remote_address = next(
+                    (item for item in customer.get("addresses") or []
+                     if _to_int(item.get("addressSubNumber")) == address_sub_number),
+                    None,
+                )
+                defaults = {
+                    _to_int(contact.get("contactNumber"))
+                    for contact in (remote_address or {}).get("contacts") or []
+                    if contact.get("isDefault")
+                }
+                if defaults != {selected_contact_number}:
+                    raise ValueError(
+                        f"microtech hat an AnsNr {address_sub_number} mehrere oder den falschen "
+                        "Standard-Ansprechpartner gespeichert."
+                    )
         elif step in ("clear_default_shipping_contact", "clear_default_billing_contact"):
             if job is None:
                 raise ValueError(f"{step} ohne zugehörigen Microtech-Job.")

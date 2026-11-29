@@ -37,6 +37,37 @@ from orders.services.order_sync_workflow import OrderSyncWorkflowService  # noqa
 
 
 class AddressMappingGuardTest(SimpleTestCase):
+    def test_two_contacts_on_one_microtech_address_are_rejected_before_writing(self):
+        shipping = Address(pk=970, erp_ans_nr=4, erp_asp_nr=2, street="Hauptstr. 1")
+        billing = Address(pk=973, erp_ans_nr=4, erp_asp_nr=3, street="Hauptstr. 1")
+        order = MagicMock(customer=MagicMock(erp_nr="10001"))
+        service = OrderSyncWorkflowService()
+        with patch.object(service, "_resolve_addresses", return_value=(shipping, billing)):
+            with self.assertRaisesMessage(ValueError, "verschiedenen Ansprechpartnern"):
+                service._initial_workflow_state(order)
+
+    def test_unmapped_contacts_on_same_postal_address_are_rejected(self):
+        shipping = Address(pk=970, street="Hauptstr. 1", postal_code="12345",
+                           city="Berlin", first_name="Max")
+        billing = Address(pk=973, street="Hauptstr. 1", postal_code="12345",
+                          city="Berlin", first_name="Mia")
+        order = MagicMock(customer=MagicMock(erp_nr="10001"))
+        service = OrderSyncWorkflowService()
+        with patch.object(service, "_resolve_addresses", return_value=(shipping, billing)):
+            with self.assertRaisesMessage(ValueError, "verschiedenen Ansprechpartnern"):
+                service._initial_workflow_state(order)
+
+    def test_same_person_can_reuse_contact_number_created_during_workflow(self):
+        shipping = Address(pk=970, erp_ans_nr=4, erp_asp_nr=2,
+                           street="Hauptstr. 1", first_name="Max")
+        billing = Address(pk=973, erp_ans_nr=4, erp_asp_nr=None,
+                          street="Hauptstr. 1", first_name="Max")
+        order = MagicMock(customer=MagicMock(erp_nr="10001"))
+        service = OrderSyncWorkflowService()
+        with patch.object(service, "_resolve_addresses", return_value=(shipping, billing)):
+            state = service._initial_workflow_state(order)
+        self.assertTrue(state["billing_contact_same_as_shipping"])
+
     def test_different_streets_cannot_share_microtech_address_with_different_contacts(self):
         shipping = Address(pk=970, street="Ernst-Tellering-Str. 24c", postal_code="40764", city="Langenfeld", country_code="DE")
         billing = Address(pk=973, street="Herzogstr. 8", postal_code="40764", city="Langenfeld", country_code="DE")
@@ -71,17 +102,32 @@ class DefaultAddressVerificationTest(SimpleTestCase):
     def test_remote_defaults_must_match_order_mapping(self):
         workflow = MagicMock(state={"shipping_ans_nr": 3, "billing_ans_nr": 1})
         service = OrderSyncWorkflowService()
-        with self.assertRaisesMessage(ValueError, "nicht wie zugeordnet"):
+        with patch.object(service, "_target_contact_number", return_value=None):
+            with self.assertRaisesMessage(ValueError, "nicht wie zugeordnet"):
+                service._apply_result(
+                    workflow,
+                    "verify_default_addresses",
+                    {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 3}},
+                )
             service._apply_result(
-                workflow,
-                "verify_default_addresses",
-                {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 3}},
+                workflow, "verify_default_addresses",
+                {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1}},
             )
-        service._apply_result(
-            workflow,
-            "verify_default_addresses",
-            {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1}},
-        )
+
+    def test_two_remote_default_contacts_fail_verification(self):
+        workflow = MagicMock(state={"shipping_ans_nr": 4, "billing_ans_nr": 4})
+        service = OrderSyncWorkflowService()
+        remote = {"customer": {
+            "defaultShippingAddressNumber": 4, "defaultBillingAddressNumber": 4,
+            "addresses": [{"addressSubNumber": 4, "contacts": [
+                {"contactNumber": 2, "isDefault": True},
+                {"contactNumber": 3, "isDefault": True},
+            ]}],
+        }}
+        with patch.object(service, "_target_contact_address_sub_number", return_value=4), \
+             patch.object(service, "_target_contact_number", return_value=2):
+            with self.assertRaisesMessage(ValueError, "mehrere oder den falschen"):
+                service._apply_result(workflow, "verify_default_addresses", remote)
 
 
 class NextStepResolverTest(TestCase):

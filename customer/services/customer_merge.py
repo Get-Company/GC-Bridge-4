@@ -1772,6 +1772,7 @@ class CustomerSyncDirectionService(BaseService):
         from orders.services.order_sync import _normalize_entity
         from microtech.services import microtech_connection
         from shopware.services import CustomerService
+        from customer.services.customer_upsert_microtech import CustomerUpsertMicrotechService, _to_int
 
         erp_nr = _to_str(erp_nr)
         if not erp_nr:
@@ -1810,7 +1811,9 @@ class CustomerSyncDirectionService(BaseService):
             ) from exc
         if microtech_address_number < 0:
             raise ValueError("Die Microtech-AnsNr darf nicht negativ sein.")
-
+        microtech_contact_number = (
+            int(address.erp_asp_nr) if address.erp_asp_nr is not None else None
+        )
         shopware_service = CustomerService()
         response = shopware_service.get_by_customer_number(erp_nr)
         data = (response or {}).get("data", []) or []
@@ -1824,6 +1827,21 @@ class CustomerSyncDirectionService(BaseService):
             raise ValueError(
                 "Die lokale Shopware-Kunden-ID stimmt nicht mit dem SW6-Kunden überein. "
                 "Bitte zuerst die Kunden-ID prüfen."
+            )
+        other_shopware_field = (
+            "defaultShippingAddressId" if role == "billing" else "defaultBillingAddressId"
+        )
+        other_shopware_id = _to_str(shopware_customer.get(other_shopware_field)).lower()
+        other_address = (
+            customer.addresses.filter(api_id__iexact=other_shopware_id).first()
+            if other_shopware_id else None
+        )
+        if (other_address and other_address.pk != address.pk
+                and other_address.erp_ans_nr == microtech_address_number
+                and other_address.erp_asp_nr != microtech_contact_number):
+            raise ValueError(
+                "Rechnungs- und Lieferadresse verwenden dieselbe Microtech-Anschrift "
+                "mit verschiedenen Ansprechpartnern. Bitte zuerst beide Zuordnungen prüfen."
             )
 
         addresses_raw = shopware_customer.get("addresses") or []
@@ -1844,16 +1862,62 @@ class CustomerSyncDirectionService(BaseService):
         if follow_shopware:
             if _to_str(shopware_customer.get(shopware_field)).lower() != shopware_address_id:
                 raise ValueError("Die Shopware-Standardadresse wurde geändert. Bitte erneut suchen.")
-        else:
-            shopware_service.update_customer(
-                shopware_customer_id,
-                {shopware_field: shopware_address_id},
-            )
         with microtech_connection() as microtech_client:
+            helper = CustomerUpsertMicrotechService()
+            remote_customer = helper._customer_from_result(microtech_client.request_customer(erp_nr))
+            remote_address = next(
+                (item for item in remote_customer.get("addresses") or []
+                 if _to_int(item.get("addressSubNumber")) == microtech_address_number),
+                None,
+            )
+            if remote_address is None:
+                raise ValueError("Die zugeordnete Microtech-Anschrift existiert nicht mehr.")
+            if microtech_contact_number is not None and not any(
+                _to_int(item.get("contactNumber")) == microtech_contact_number
+                for item in remote_address.get("contacts") or []
+            ):
+                raise ValueError("Der gewählte Ansprechpartner gehört nicht zur Microtech-Anschrift.")
+            if not follow_shopware:
+                shopware_service.update_customer(
+                    shopware_customer_id,
+                    {shopware_field: shopware_address_id},
+                )
+            helper._clear_existing_default_contact_flags(
+                client=microtech_client,
+                address_number=int(erp_nr),
+                customer=remote_customer,
+                address_sub_number=microtech_address_number,
+                selected_contact_number=microtech_contact_number,
+            )
+            if microtech_contact_number is not None:
+                microtech_client.update_contact_person(
+                    int(erp_nr), microtech_address_number,
+                    microtech_contact_number, {"isDefault": True},
+                )
             microtech_client.update_customer(
                 erp_nr,
                 {microtech_field: microtech_address_number},
             )
+            verified_customer = helper._customer_from_result(microtech_client.request_customer(erp_nr))
+            if _to_int(verified_customer.get(microtech_field)) != microtech_address_number:
+                raise ValueError("Microtech hat die gewählte Standardanschrift nicht gespeichert.")
+            verified_address = next(
+                (item for item in verified_customer.get("addresses") or []
+                 if _to_int(item.get("addressSubNumber")) == microtech_address_number),
+                None,
+            )
+            actual_defaults = {
+                _to_int(item.get("contactNumber"))
+                for item in (verified_address or {}).get("contacts") or []
+                if item.get("isDefault")
+            }
+            expected_defaults = (
+                {microtech_contact_number} if microtech_contact_number is not None else set()
+            )
+            if actual_defaults != expected_defaults:
+                raise ValueError(
+                    "Microtech hat mehrere oder den falschen Standard-Ansprechpartner gespeichert."
+                )
 
         with transaction.atomic():
             locked_customer = Customer.objects.select_for_update().filter(pk=customer.pk).first()
@@ -2579,6 +2643,44 @@ class ShopwareCustomerMergeService(BaseService):
             "orders_moved": orders_moved,
             "addresses_moved": addresses_moved,
         }
+
+    def reconcile_default_contacts_after_merge(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Apply the verified Shopware defaults to Bridge and Microtech after cleanup."""
+        target_id = self._id(result.get("targetId"), "Shopware-Zielkunde")
+        customer = Customer.objects.filter(api_id__iexact=target_id).first()
+        if not customer or not customer.erp_nr.isdigit():
+            raise ValueError("Der Zielkunde ist in GC-Bridge nicht eindeutig mit Microtech verknüpft.")
+
+        selected: dict[str, Address] = {}
+        for role, field in (
+            ("billing", "defaultBillingAddressId"),
+            ("shipping", "defaultShippingAddressId"),
+        ):
+            address_id = self._id(result.get(field), "Shopware-Standardadresse")
+            matches = list(customer.addresses.filter(api_id__iexact=address_id)[:2])
+            if len(matches) != 1 or matches[0].erp_ans_nr is None:
+                raise ValueError(
+                    "Die Shopware-Standardadressen sind noch nicht eindeutig mit Microtech-Anschriften zugeordnet."
+                )
+            selected[role] = matches[0]
+
+        billing, shipping = selected["billing"], selected["shipping"]
+        if (billing.erp_ans_nr == shipping.erp_ans_nr
+                and billing.erp_asp_nr != shipping.erp_asp_nr):
+            raise ValueError(
+                "Die Shopware-Standardadressen zeigen auf dieselbe Microtech-Anschrift "
+                "mit verschiedenen Ansprechpartnern. Bitte die Zuordnung korrigieren."
+            )
+
+        sync = CustomerSyncDirectionService()
+        for role, address in selected.items():
+            sync.set_address_default(
+                erp_nr=customer.erp_nr,
+                django_address_id=address.pk,
+                role=role,
+                follow_shopware=True,
+            )
+        return {"status": "synced", "customer_number": customer.erp_nr}
 
 
 class ShopwareCustomerAddressService(BaseService):

@@ -1,4 +1,7 @@
-from django.test import TestCase
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from django.test import SimpleTestCase, TestCase
 
 from customer.models import Address, Customer
 from customer.services.customer_upsert_microtech import CustomerUpsertMicrotechService
@@ -22,6 +25,7 @@ class _FakeMicrotechClient:
                     "addressSubNumber": 1,
                     "isDefaultShipping": True,
                     "isDefaultBilling": True,
+                    "contacts": [{"contactNumber": 1, "isDefault": True}],
                 }
             ],
         }
@@ -59,8 +63,14 @@ class _FakeMicrotechClient:
         self.customer.setdefault("addresses", []).append({"addressSubNumber": 3})
         return {"postalAddress": {"addressNumber": address_number, "addressSubNumber": 3}}
 
-    def create_contact_person(self, address_number, address_sub_number, _input_data):
+    def create_contact_person(self, address_number, address_sub_number, input_data):
         self.create_contact_calls.append((address_number, address_sub_number))
+        for address in self.customer["addresses"]:
+            if address["addressSubNumber"] == address_sub_number:
+                address.setdefault("contacts", []).append({
+                    "contactNumber": 1, "isDefault": input_data.get("isDefault", False),
+                })
+                break
         return {
             "contactPerson": {
                 "addressNumber": address_number,
@@ -72,6 +82,12 @@ class _FakeMicrotechClient:
     def update_contact_person(self, address_number, address_sub_number, contact_number, input_data):
         self.update_contact_calls.append((address_number, address_sub_number, contact_number))
         self.update_contact_inputs.append((address_number, address_sub_number, contact_number, input_data))
+        for address in self.customer["addresses"]:
+            if address["addressSubNumber"] == address_sub_number:
+                for contact in address.get("contacts") or []:
+                    if contact["contactNumber"] == contact_number:
+                        contact.update(input_data)
+                        break
         return {
             "contactPerson": {
                 "addressNumber": address_number,
@@ -79,6 +95,108 @@ class _FakeMicrotechClient:
                 "contactNumber": contact_number,
             }
         }
+
+
+class DefaultContactGuardTest(SimpleTestCase):
+    def test_existing_multiple_defaults_are_cleared_before_selected_contact_is_set(self):
+        service = CustomerUpsertMicrotechService()
+        customer = SimpleNamespace(erp_nr="54346")
+        address = Address(pk=1, erp_ans_nr=4, erp_asp_nr=2, first_name="Max")
+        remote = {"customerNumber": "54346", "defaultShippingAddressNumber": 4,
+                  "defaultBillingAddressNumber": 4, "addresses": [{
+                      "addressSubNumber": 4, "contacts": [
+                          {"contactNumber": 1, "isDefault": True},
+                          {"contactNumber": 2, "isDefault": False},
+                          {"contactNumber": 3, "isDefault": True},
+                      ],
+                  }]}
+        client = MagicMock()
+        client.request_customer.return_value = {"customer": remote}
+        calls = []
+
+        def update_contact(_customer_nr, _ans_nr, contact_nr, values):
+            calls.append((contact_nr, values["isDefault"]))
+            for contact in remote["addresses"][0]["contacts"]:
+                if contact["contactNumber"] == contact_nr:
+                    contact["isDefault"] = values["isDefault"]
+                    break
+
+        client.update_contact_person.side_effect = update_contact
+        with patch(
+            "microtech.rule_engine.dispatch.ensure_customer_scope_email_targets_are_distinct_with_mode"
+        ), patch.object(service, "_build_customer_input", return_value={"taxCategory": 1}), \
+             patch.object(service, "_upsert_postal_address_graphql", return_value=4), \
+             patch.object(service, "_clear_existing_default_flags"):
+            service._upsert_customer_graphql(
+                customer=customer, shipping=address, billing=address,
+                na1_mode="auto", na1_static_value="", input_overrides=None,
+                client=client,
+            )
+        self.assertEqual(calls, [(1, False), (3, False), (2, True)])
+
+    def test_remote_com_state_with_two_defaults_is_not_reported_as_success(self):
+        service = CustomerUpsertMicrotechService()
+        customer = SimpleNamespace(erp_nr="54346")
+        address = Address(pk=1, erp_ans_nr=4, erp_asp_nr=2, first_name="Max")
+        remote = {"customerNumber": "54346", "defaultShippingAddressNumber": 4,
+                  "defaultBillingAddressNumber": 4, "addresses": [{
+                      "addressSubNumber": 4, "contacts": [
+                          {"contactNumber": 1, "isDefault": True},
+                          {"contactNumber": 2, "isDefault": True},
+                      ],
+                  }]}
+        client = MagicMock()
+        client.request_customer.return_value = {"customer": remote}
+        with patch(
+            "microtech.rule_engine.dispatch.ensure_customer_scope_email_targets_are_distinct_with_mode"
+        ), patch.object(service, "_build_customer_input", return_value={"taxCategory": 1}), \
+             patch.object(service, "_upsert_postal_address_graphql", return_value=4), \
+             patch.object(service, "_clear_existing_default_flags"):
+            with self.assertRaisesRegex(ValueError, "mehrere oder den falschen"):
+                service._upsert_customer_graphql(
+                    customer=customer, shipping=address, billing=address,
+                    na1_mode="auto", na1_static_value="", input_overrides=None,
+                    client=client,
+                )
+
+    def test_same_microtech_address_cannot_set_two_different_default_contacts(self):
+        service = CustomerUpsertMicrotechService()
+        customer = SimpleNamespace(erp_nr="54346")
+        shipping = Address(pk=1, erp_ans_nr=4, erp_asp_nr=2,
+                           street="Hauptstr. 1", first_name="Max")
+        billing = Address(pk=2, erp_ans_nr=4, erp_asp_nr=3,
+                          street="Hauptstr. 1", first_name="Mia")
+        client = MagicMock()
+        with patch(
+            "microtech.rule_engine.dispatch.ensure_customer_scope_email_targets_are_distinct_with_mode"
+        ):
+            with self.assertRaisesRegex(ValueError, "unterschiedliche Ansprechpartner"):
+                service._upsert_customer_graphql(
+                    customer=customer, shipping=shipping, billing=billing,
+                    na1_mode="auto", na1_static_value="", input_overrides=None,
+                    client=client,
+                )
+        client.update_customer.assert_not_called()
+        client.update_contact_person.assert_not_called()
+
+    def test_one_contact_number_cannot_receive_two_different_people(self):
+        service = CustomerUpsertMicrotechService()
+        customer = SimpleNamespace(erp_nr="54346")
+        shipping = Address(pk=1, erp_ans_nr=4, erp_asp_nr=2,
+                           street="Hauptstr. 1", first_name="Max")
+        billing = Address(pk=2, erp_ans_nr=4, erp_asp_nr=2,
+                          street="Hauptstr. 1", first_name="Mia")
+        client = MagicMock()
+        with patch(
+            "microtech.rule_engine.dispatch.ensure_customer_scope_email_targets_are_distinct_with_mode"
+        ):
+            with self.assertRaisesRegex(ValueError, "unterschiedliche Ansprechpartner"):
+                service._upsert_customer_graphql(
+                    customer=customer, shipping=shipping, billing=billing,
+                    na1_mode="auto", na1_static_value="", input_overrides=None,
+                    client=client,
+                )
+        client.update_customer.assert_not_called()
 
 
 class CustomerUpsertMicrotechServiceTest(TestCase):
@@ -147,7 +265,9 @@ class CustomerUpsertMicrotechServiceTest(TestCase):
         client.customer = {
             "customerNumber": "54346",
             "erpAddressNumber": 54346,
-            "addresses": [{"addressSubNumber": 0}],
+            "addresses": [{"addressSubNumber": 0, "contacts": [
+                {"contactNumber": 0, "isDefault": False},
+            ]}],
         }
 
         result = CustomerUpsertMicrotechService()._upsert_customer_graphql(
@@ -202,4 +322,9 @@ class CustomerUpsertMicrotechServiceTest(TestCase):
         self.assertIn(
             (54346, 1, 1, {"isDefault": False}),
             client.update_contact_inputs,
+        )
+        self.assertEqual(
+            [contact["contactNumber"] for contact in client.customer["addresses"][0]["contacts"]
+             if contact.get("isDefault")],
+            [3],
         )

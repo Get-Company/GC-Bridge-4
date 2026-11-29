@@ -2301,11 +2301,14 @@ function completeShopwareMerge(data) {
       (swMergePending.default_shipping_address_id && data.defaultShippingAddressId !== swMergePending.default_shipping_address_id)) {
     throw new Error('Die Statusantwort passt nicht zum gewählten Vorgang. Bitte den Vorgang prüfen.');
   }
-  clearShopwareMergePending();
+  const cleanup = data.djangoCleanup || {};
+  const contactSync = data.microtechContactSync || {};
+  const needsFollowup = cleanup.status === 'failed' ||
+    (contactSync.status && contactSync.status !== 'synced');
+  if (!needsFollowup) clearShopwareMergePending();
   swMergePreview = null;
   const result = document.getElementById('sw-merge-result');
   result.classList.remove('hidden');
-  const cleanup = data.djangoCleanup || {};
   const djangoOutcome = cleanup.status === 'deleted'
     ? '<div class="mt-2 text-xs">GC-Bridge: ' + Number(cleanup.addresses_moved || 0) + ' Adressen und ' +
       Number(cleanup.orders_moved || 0) + ' Bestellungen auf den Zielkunden übernommen; Quellkonto gelöscht.</div>'
@@ -2314,17 +2317,27 @@ function completeShopwareMerge(data) {
       : cleanup.status === 'failed'
         ? '<div class="mt-2 p-2 border border-amber-300 rounded text-xs text-amber-700 dark:text-amber-300">' +
           'Shopware ist fertig, aber GC-Bridge konnte den Quellkunden nicht sicher bereinigen: ' + esc(cleanup.message || 'Bitte die Zuordnungen prüfen.') +
-          '</div>'
+          ' <button onclick="checkShopwareMergeStatus()" class="underline">Status prüfen</button></div>'
         : '';
+  const contactOutcome = contactSync.status === 'synced'
+    ? '<div class="mt-2 text-xs">Microtech: Standard-Ansprechpartner geprüft und gesetzt.</div>'
+    : contactSync.status === 'needs_mapping' || contactSync.status === 'failed'
+      ? '<div class="mt-2 p-2 border border-amber-300 rounded text-xs text-amber-700 dark:text-amber-300">' +
+        'Shopware-Merge abgeschlossen. Microtech-Ansprechpartner noch prüfen: ' +
+        esc(contactSync.message || 'Bitte die Adress- und Ansprechpartner-Zuordnung prüfen.') +
+        ' <button onclick="checkShopwareMergeStatus()" class="underline">Status prüfen</button></div>'
+      : '';
   result.innerHTML = '<div class="p-3 border border-green-300 rounded text-sm text-green-700 dark:text-green-300">' +
     'Merge abgeschlossen und vollständig geprüft. Zielkunde: ' + esc(data.targetId) +
     '. SW6-Quellkunde gelöscht. Übertragen: ' + data.addressesMoved + ' Adressen, ' + data.ordersMoved + ' Bestellzuordnungen. ' +
     (data.credentialsCopied ? 'E-Mail und Passwort-Hash wurden gemeinsam übernommen.' : 'Die Zugangsdaten des Zielkunden wurden beibehalten.') +
-    djangoOutcome + '</div>';
-  setTimeout(() => {
-    closeShopwareMergeModal();
-    doSearch();
-  }, 1500);
+    djangoOutcome + contactOutcome + '</div>';
+  if (!needsFollowup) {
+    setTimeout(() => {
+      closeShopwareMergeModal();
+      doSearch();
+    }, 1500);
+  }
 }
 
 async function sendPendingShopwareMerge() {

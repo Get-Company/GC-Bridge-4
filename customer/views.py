@@ -64,7 +64,19 @@ def _with_django_source_cleanup(
         # cleanup issue without misrepresenting the confirmed Shopware result.
         logger.error("Confirmed Shopware merge needs local Django cleanup: {}", exc)
         cleanup = {"status": "failed", "code": exc.code, "message": str(exc)}
-    return {**result, "djangoCleanup": cleanup}
+    contact_sync = None
+    if cleanup.get("status") in {"deleted", "already_removed"}:
+        try:
+            contact_sync = service.reconcile_default_contacts_after_merge(result)
+        except ValueError as exc:
+            contact_sync = {"status": "needs_mapping", "message": str(exc)}
+        except Exception:
+            logger.exception("Confirmed Shopware merge needs Microtech default-contact reconciliation")
+            contact_sync = {
+                "status": "failed",
+                "message": "Microtech-Ansprechpartner konnte nicht geprüft werden. Bitte den Status erneut prüfen.",
+            }
+    return {**result, "djangoCleanup": cleanup, "microtechContactSync": contact_sync}
 
 
 def customer_merge_view(request):
