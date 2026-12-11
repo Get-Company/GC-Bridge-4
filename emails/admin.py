@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 from core.admin import BaseAdmin, BaseStackedInline
 from emails.mjml import compile_mjml_to_html, html_to_plain_text, render_campaign_mjml
 from emails.models import (
+    ArchivedEmailCampaignQueueEntry,
     EmailCampaign,
     EmailCampaignCategory,
     EmailCampaignComponent,
@@ -1361,8 +1362,15 @@ class EmailCampaignCategoryAdmin(BaseAdmin):
 
 @admin.register(EmailCampaignQueueEntry)
 class EmailCampaignQueueEntryAdmin(BaseAdmin):
+    _archived_state = False
     list_display = ("email", "campaign", "delivery_mode", "recipient", "customer", "status", "attempt_count", "queued_at", "sent_at")
     list_filter = ("status", "campaign", "queued_at", "sent_at")
+
+    def get_queryset(self, request):
+        queryset = super().get_queryset(request)
+        if self._archived_state:
+            return queryset.filter(status=EmailCampaignQueueEntry.Status.SENT)
+        return queryset.exclude(status=EmailCampaignQueueEntry.Status.SENT)
 
     @admin.display(description="Versandart")
     def delivery_mode(self, obj: EmailCampaignQueueEntry) -> str:
@@ -1434,3 +1442,24 @@ class EmailCampaignQueueEntryAdmin(BaseAdmin):
             'border-radius:6px;background:#fff;"></iframe>',
             obj.rendered_html,
         )
+
+
+@admin.register(ArchivedEmailCampaignQueueEntry)
+class ArchivedEmailCampaignQueueEntryAdmin(EmailCampaignQueueEntryAdmin):
+    _archived_state = True
+    ordering = ("-sent_at", "-pk")
+
+    def has_view_permission(self, request, obj=None):
+        return (
+            request.user.has_perm("emails.view_emailcampaignqueueentry")
+            or request.user.has_perm("emails.change_emailcampaignqueueentry")
+        )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

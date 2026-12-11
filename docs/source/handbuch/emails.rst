@@ -9,11 +9,12 @@ deren Inhalt und ordnen sie den passenden Newsletter-Empfängern zu.
 Außerdem sehen Sie, welche E-Mails bereits für die weitere Verarbeitung
 vorbereitet wurden.
 
-Der Bereich enthält fünf Menüpunkte:
+Der Bereich enthält sechs Menüpunkte:
 
 -  **Kampagnen** – Newsletter anlegen, bearbeiten, gestalten und als
    HTML ausgeben.
--  **Warteschlange** – vorbereitete E-Mails je Empfänger prüfen.
+-  **Warteschlange** – offene und fehlgeschlagene E-Mails je Empfänger prüfen.
+-  **E-Mail-Archiv** – gesendete E-Mails mit Versandzeitpunkt und Vorschau nachlesen.
 -  **Komponenten** – wiederverwendbare Vorlagen-Bausteine verwalten.
    Dieser Punkt ist eher für geschulte Anwender gedacht.
 -  **Kategorien** – Kampagnen mit einfachen Schlagworten ordnen.
@@ -27,13 +28,10 @@ Der Bereich enthält fünf Menüpunkte:
 Die Kampagnenliste zeigt auf einen Blick, ob eine E-Mail noch ein Entwurf,
 bereit oder bereits exportiert ist.
 
-..
-
-   **Wichtig:** Die hier geprüfte Funktion bereitet E-Mails vor und legt
-   sie in die Warteschlange. Im untersuchten Bereich ist kein
-   eigentlicher E-Mail-Versand zu sehen. Deshalb sollte das Handbuch
-   nicht versprechen, dass eine E-Mail allein durch den Status „Bereit“
-   oder durch den Eintrag in der Warteschlange bereits versendet wurde.
+Ein Eintrag in der Warteschlange bestätigt noch keinen Versand. Nach
+erfolgreicher SMTP-Annahme erhält er den Status **Gesendet** und erscheint
+im **E-Mail-Archiv**. Das Archiv dokumentiert den Versandversuch, nicht
+die Zustellung im Posteingang des Empfängers.
 
 Navigation
 ----------
@@ -61,6 +59,9 @@ Direkte Adressen:
 +----------------------+----------------------------------------------+
 | Warteschlange        | ``http://10.0.0                              |
 |                      | .165/admin/emails/emailcampaignqueueentry/`` |
++----------------------+----------------------------------------------+
+| E-Mail-Archiv        | ``http://10.0.0.165/admin/emails/            |
+|                      | archivedemailcampaignqueueentry/``           |
 +----------------------+----------------------------------------------+
 | Komponenten          | ``htt                                        |
 |                      | p://10.0.0.165/admin/emails/mjmlcomponent/`` |
@@ -581,6 +582,10 @@ Meldung die betroffene E-Mail-Adresse und den Grund.
 Warteschlange
 -------------
 
+Die Arbeitsliste enthält wartende, laufende, fehlgeschlagene und
+abgebrochene Einträge. Gesendete Einträge erscheinen automatisch im
+**E-Mail-Archiv**; ihre Daten werden dabei nicht gelöscht oder kopiert.
+
 Die Liste
 ~~~~~~~~~
 
@@ -644,8 +649,17 @@ Felder im Eintrag
 +----------------------------------+----------------------------------+
 
 Ein Eintrag mit **Wartet** ist vorbereitet, aber damit noch nicht
-nachweislich versendet. Verwenden Sie **Gesendet** nur zusammen mit
-einem bestätigten Versandablauf.
+nachweislich versendet. **Gesendet** wird nach einem erfolgreichen
+Versandversuch automatisch gesetzt.
+
+E-Mail-Archiv
+-------------
+
+Das Archiv zeigt alle Einträge mit Status **Gesendet**, auch Test-E-Mails.
+Es ist nach **Gesendet am** sortiert. Betreff, Empfänger, Versandzeitpunkt,
+Versuche und die gerenderte HTML-Vorschau bleiben am Eintrag erhalten.
+Die Archivansicht ist nur lesbar. Fehlgeschlagene und abgebrochene
+Einträge bleiben zur Prüfung in der Warteschlange.
 
 .. _komponenten--nur-für-vorlagen-verantwortliche:
 

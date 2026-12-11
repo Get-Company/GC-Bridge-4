@@ -352,6 +352,15 @@ class EmailCampaignQueueEntry(BaseModel):
         return f"{self.email} | {self.campaign} | {self.status}"
 
 
+class ArchivedEmailCampaignQueueEntry(EmailCampaignQueueEntry):
+    """Sent queue entries shown separately without moving or copying delivery data."""
+
+    class Meta:
+        proxy = True
+        verbose_name = _("Archivierte E-Mail")
+        verbose_name_plural = _("E-Mail-Archiv")
+
+
 class EmailCampaignComponent(BaseModel):
     campaign = models.ForeignKey(
         EmailCampaign,

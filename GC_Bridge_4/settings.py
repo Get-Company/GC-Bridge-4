@@ -548,6 +548,12 @@ UNFOLD = {
                         "permission": sidebar_model_view_permission("emails", "EmailCampaignQueueEntry"),
                     },
                     {
+                        "title": _("E-Mail-Archiv"),
+                        "icon": "archive",
+                        "link": reverse_lazy("admin:emails_archivedemailcampaignqueueentry_changelist"),
+                        "permission": sidebar_model_view_permission("emails", "EmailCampaignQueueEntry"),
+                    },
+                    {
                         "title": _("Komponenten"),
                         "icon": "widgets",
                         "link": reverse_lazy("admin:emails_mjmlcomponent_changelist"),
