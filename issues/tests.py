@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from django.contrib.admin.sites import AdminSite
 from django.test import RequestFactory, SimpleTestCase
 
@@ -28,10 +30,11 @@ class IssueDefaultAssigneeTest(SimpleTestCase):
 
     def test_working_and_archive_views_filter_by_terminal_status(self):
         request = RequestFactory().get("/")
+        request.user = SimpleNamespace(pk=1)
         working_sql, working_params = IssueAdmin(Issue, AdminSite()).get_queryset(request).query.sql_with_params()
         archive_sql, archive_params = ArchivedIssueAdmin(ArchivedIssue, AdminSite()).get_queryset(request).query.sql_with_params()
 
         self.assertIn("NOT", working_sql)
         self.assertIn("IN", archive_sql)
         self.assertEqual(working_params, archive_params)
-        self.assertEqual(set(archive_params), set(ARCHIVED_ISSUE_STATUSES))
+        self.assertEqual(set(archive_params) - {request.user.pk}, set(ARCHIVED_ISSUE_STATUSES))

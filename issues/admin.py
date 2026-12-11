@@ -4,7 +4,8 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import HttpResponseNotAllowed, HttpResponseRedirect
-from django.db.models import OuterRef, Subquery
+from django.db.models import DateTimeField, F, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.urls import path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
@@ -17,6 +18,20 @@ from issues.models import ArchivedIssue, DEFAULT_ASSIGNED_USER_ID, Issue, IssueA
 
 
 ARCHIVED_ISSUE_STATUSES = (Issue.Status.RESOLVED, Issue.Status.CLOSED)
+
+
+def last_answered_at_expression():
+    return Subquery(
+        IssueMessage.objects.filter(
+            issue_id=OuterRef("pk"), is_initial=False, author__isnull=False
+        )
+        .order_by("-created_at", "-pk")
+        .values("created_at")[:1]
+    )
+
+
+def last_issue_activity_expression():
+    return Coalesce(last_answered_at_expression(), F("created_at"), output_field=DateTimeField())
 
 
 class StaffIssueAccessMixin:
@@ -140,6 +155,7 @@ class IssueCategoryAdmin(StaffIssueAccessMixin, BaseAdmin):
 class IssueAdmin(StaffIssueAccessMixin, BaseAdmin):
     form = IssueAdminForm
     change_form_template = "admin/issues/issue/change_form.html"
+    ordering = (last_issue_activity_expression().desc(), "-pk")
     inlines = (IssueAttachmentInline,)
     list_display = (
         "issue_title",
@@ -148,7 +164,7 @@ class IssueAdmin(StaffIssueAccessMixin, BaseAdmin):
         "status",
         "reported_by",
         "assigned_to",
-        "created_at",
+        "last_answered_at",
     )
     list_editable = ("assigned_to",)
     list_filter = ("status", "priority", "category", "assigned_to", "created_at")
@@ -188,6 +204,7 @@ class IssueAdmin(StaffIssueAccessMixin, BaseAdmin):
             issue_id=OuterRef("pk"), user_id=request.user.pk
         )
         return queryset.annotate(
+            last_answered_at=last_answered_at_expression(),
             latest_reply_text=Subquery(replies.values("text")[:1]),
             latest_reply_id=Subquery(replies.values("pk")[:1]),
             latest_foreign_reply_id=Subquery(foreign_replies.values("pk")[:1]),
@@ -230,6 +247,10 @@ class IssueAdmin(StaffIssueAccessMixin, BaseAdmin):
         if self._has_unread_reply(obj):
             return format_html('<strong style="{}" title="{}">{}</strong>', style, preview, preview)
         return format_html('<span style="{}" title="{}">{}</span>', style, preview, preview)
+
+    @admin.display(description="Zuletzt beantwortet am", ordering=last_issue_activity_expression())
+    def last_answered_at(self, obj):
+        return obj.last_answered_at or "–"
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         issue = self.get_object(request, object_id) if request.method == "GET" else None

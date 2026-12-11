@@ -53,7 +53,8 @@ Die Arbeitsliste „Issues“
 -------------------------
 
 Die Arbeitsliste zeigt nur Vorgänge, die noch nicht erledigt oder
-geschlossen sind. Standardmäßig stehen die neuesten Einträge oben.
+geschlossen sind. Standardmäßig stehen die zuletzt beantworteten Einträge
+oben. Issues ohne Antwort werden nach ihrem Anlagedatum eingeordnet.
 
 Spalten der Liste
 ~~~~~~~~~~~~~~~~~
@@ -80,7 +81,9 @@ Spalten der Liste
 |                      | Zuweisung kann direkt in der Liste geändert  |
 |                      | werden.                                      |
 +----------------------+----------------------------------------------+
-| **Angelegt am**      | Zeitpunkt, zu dem das Issue erstellt wurde.  |
+| **Zuletzt            | Zeitpunkt der letzten Chat-Antwort. Ohne     |
+| beantwortet am**     | Antwort bleibt die Spalte leer. Ein Klick    |
+|                      | auf die Überschrift sortiert die Liste.      |
 +----------------------+----------------------------------------------+
 
 Neue Antworten anderer Personen werden für jeden Mitarbeiter getrennt als
