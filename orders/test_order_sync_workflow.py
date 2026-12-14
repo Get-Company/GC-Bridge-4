@@ -55,7 +55,7 @@ class AddressMappingGuardTest(SimpleTestCase):
                 service._assert_address_mappings_current(workflow)
 
 
-class DefaultAddressVerificationTest(SimpleTestCase):
+class DefaultAddressVerificationTest(TestCase):
     def test_distinct_addresses_need_postal_billing_correction(self):
         workflow = MagicMock(state={"shipping_ans_nr": 3, "billing_ans_nr": 1})
         service = OrderSyncWorkflowService()
@@ -69,7 +69,13 @@ class DefaultAddressVerificationTest(SimpleTestCase):
         self.assertFalse(service._is_step_applicable(workflow, "set_billing_postal_default"))
 
     def test_remote_defaults_must_match_order_mapping(self):
-        workflow = MagicMock(state={"shipping_ans_nr": 3, "billing_ans_nr": 1})
+        order = make_order()
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=3, erp_asp_nr=7)
+        Address.objects.filter(pk=order.billing_address_id).update(erp_ans_nr=1, erp_asp_nr=4)
+        order = Order.objects.get(pk=order.pk)
+        workflow = MicrotechOrderSyncWorkflow.objects.create(
+            order=order, state={"shipping_ans_nr": 3, "billing_ans_nr": 1},
+        )
         service = OrderSyncWorkflowService()
         with self.assertRaisesMessage(ValueError, "nicht wie zugeordnet"):
             service._apply_result(
@@ -77,11 +83,361 @@ class DefaultAddressVerificationTest(SimpleTestCase):
                 "verify_default_addresses",
                 {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 3}},
             )
+        with self.assertRaisesMessage(ValueError, "isDefaultBilling nicht eindeutig"):
+            service._apply_result(
+                workflow,
+                "verify_default_addresses",
+                {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
+                              "addresses": [
+                                  {"addressSubNumber": 3, "isDefaultShipping": True,
+                                   "isDefaultBilling": True, "contacts": [
+                                       {"contactNumber": 7, "isDefault": True}]},
+                                  {"addressSubNumber": 1, "isDefaultShipping": False,
+                                   "isDefaultBilling": True, "contacts": [
+                                       {"contactNumber": 4, "isDefault": True}]},
+                              ]}},
+            )
         service._apply_result(
             workflow,
             "verify_default_addresses",
-            {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1}},
+            {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
+                          "addresses": [
+                              {"addressSubNumber": 3, "isDefaultShipping": True,
+                               "isDefaultBilling": False, "contacts": [
+                                   {"contactNumber": 7, "isDefault": True}]},
+                              {"addressSubNumber": 1, "isDefaultShipping": False,
+                               "isDefaultBilling": True, "contacts": [
+                                   {"contactNumber": 4, "isDefault": True}]},
+                          ]}},
         )
+
+    def test_wrong_remote_default_contact_is_queued_for_repair(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        service = OrderSyncWorkflowService()
+        result = {"customer": {
+            "defaultShippingAddressNumber": 0,
+            "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 1, "isDefault": False},
+                {"contactNumber": 2, "isDefault": True},
+            ]}],
+        }}
+
+        service._apply_result(workflow, "verify_default_addresses", result)
+        self.assertEqual(workflow.state["pending_contact_repairs"], [
+            {"address_sub_number": 0, "contact_number": 2, "is_default": False},
+            {"address_sub_number": 0, "contact_number": 1, "is_default": True},
+        ])
+        result["customer"]["addresses"][0]["contacts"] = [
+            {"contactNumber": 1, "isDefault": True},
+            {"contactNumber": 2, "isDefault": False},
+        ]
+        service._apply_result(workflow, "verify_repaired_contacts", result)
+
+    @patch("orders.services.order_sync_workflow.OrderSyncWorkflowService.submit_step")
+    def test_wrong_contact_verification_schedules_repair_before_vorgang(self, mock_submit):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(
+            order=order, state=state, status=MicrotechOrderSyncWorkflow.Status.WAITING,
+            current_step="verify_default_addresses",
+            step_log=[
+                {"step": step, "status": "completed"}
+                for step in OrderSyncWorkflowService.STEP_ORDER
+                if step not in ("verify_default_addresses", "repair_default_contacts",
+                                "verify_repaired_contacts", "write_vorgang", "verify_vorgang_prices")
+            ],
+        )
+        job = MicrotechGraphQLJob.objects.create(
+            kind=MicrotechGraphQLJob.Kind.CUSTOMER_READ,
+            operation="requestCustomer",
+            status=MicrotechGraphQLJob.Status.SUCCEEDED,
+            context={"workflow_id": workflow.pk, "step": "verify_default_addresses",
+                     "address_mappings": OrderSyncWorkflowService()._address_mappings(workflow)},
+            result_payload={"customer": {
+                "defaultShippingAddressNumber": 0,
+                "defaultBillingAddressNumber": 0,
+                "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                               "isDefaultBilling": True, "contacts": [
+                    {"contactNumber": 1, "isDefault": False},
+                    {"contactNumber": 2, "isDefault": True},
+                ]}],
+            }},
+        )
+
+        OrderSyncWorkflowService().advance(job)
+
+        workflow.refresh_from_db()
+        self.assertEqual(workflow.state["pending_contact_repairs"][0]["contact_number"], 2)
+        mock_submit.assert_called_once_with(workflow, "repair_default_contacts")
+
+    def test_multiple_non_default_contacts_do_not_block_export(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+
+        OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", {
+            "customer": {"defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+                         "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                                        "isDefaultBilling": True, "contacts": [
+                             {"contactNumber": 1, "isDefault": True},
+                             {"contactNumber": 2, "isDefault": False},
+                             {"contactNumber": 3, "isDefault": False},
+                         ]}]},
+        })
+
+        self.assertEqual(workflow.state["pending_contact_repairs"], [])
+        self.assertFalse(workflow.state["contact_repair_required"])
+        self.assertFalse(OrderSyncWorkflowService()._is_step_applicable(workflow, "repair_default_contacts"))
+        self.assertFalse(OrderSyncWorkflowService()._is_step_applicable(workflow, "verify_repaired_contacts"))
+
+    def test_two_default_contacts_are_repaired_one_job_at_a_time(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"erp_nr": order.customer.erp_nr, "address_number": int(order.customer.erp_nr),
+                      "shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        service = OrderSyncWorkflowService()
+        snapshot = {"customer": {
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 1, "isDefault": True},
+                {"contactNumber": 2, "isDefault": True},
+                {"contactNumber": 3, "isDefault": False},
+            ]}],
+        }}
+        service._apply_result(workflow, "verify_default_addresses", snapshot)
+        self.assertEqual(workflow.state["pending_contact_repairs"], [
+            {"address_sub_number": 0, "contact_number": 2, "is_default": False},
+        ])
+
+        with patch("orders.services.order_sync_workflow.MicrotechGraphQLClientService"), patch(
+            "orders.services.order_sync_workflow.MicrotechJobSentinelService.submit_wrapper_job"
+        ) as submit:
+            submit.return_value = MagicMock(pk=1)
+            service.submit_step(workflow, "repair_default_contacts")
+            payload = submit.call_args.kwargs["request_payload"]
+            self.assertEqual(payload["contactNumber"], 2)
+            self.assertEqual(payload["input"], {"isDefault": False})
+        service._apply_result(
+            workflow, "repair_default_contacts", {},
+            job=MagicMock(context={"address_mappings": service._address_mappings(workflow)},
+                          request_payload=payload),
+        )
+        self.assertEqual(workflow.state["pending_contact_repairs"], [])
+        self.assertTrue(service._is_step_applicable(workflow, "verify_repaired_contacts"))
+        snapshot["customer"]["addresses"][0]["contacts"][1]["isDefault"] = False
+        service._apply_result(workflow, "verify_repaired_contacts", snapshot)
+
+    @patch("orders.services.order_sync_workflow.OrderSyncWorkflowService.submit_step")
+    def test_completed_repair_advances_to_readback_once(self, mock_submit):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0,
+                      "contact_repair_required": True,
+                      "pending_contact_repairs": [
+                          {"address_sub_number": 0, "contact_number": 2, "is_default": False},
+                      ]})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(
+            order=order, state=state, status=MicrotechOrderSyncWorkflow.Status.WAITING,
+            current_step="repair_default_contacts",
+            step_log=[
+                {"step": step, "status": "completed"}
+                for step in OrderSyncWorkflowService.STEP_ORDER
+                if step not in ("repair_default_contacts", "verify_repaired_contacts",
+                                "write_vorgang", "verify_vorgang_prices")
+            ],
+        )
+        job = MicrotechGraphQLJob.objects.create(
+            kind=MicrotechGraphQLJob.Kind.CUSTOMER_UPSERT,
+            operation="updateContactPerson",
+            status=MicrotechGraphQLJob.Status.SUCCEEDED,
+            context={"workflow_id": workflow.pk, "step": "repair_default_contacts",
+                     "address_mappings": OrderSyncWorkflowService()._address_mappings(workflow)},
+            request_payload={"addressNumber": int(order.customer.erp_nr),
+                             "addressSubNumber": 0, "contactNumber": 2,
+                             "input": {"isDefault": False}},
+            result_payload={"contactPerson": {"addressSubNumber": 0, "contactNumber": 2,
+                                              "isDefault": False}},
+        )
+
+        OrderSyncWorkflowService().advance(job)
+
+        workflow.refresh_from_db()
+        self.assertEqual(workflow.state["pending_contact_repairs"], [])
+        self.assertIn("repair_default_contacts", OrderSyncWorkflowService()._completed_steps(workflow))
+        mock_submit.assert_called_once_with(workflow, "verify_repaired_contacts")
+
+    def test_distinct_addresses_reconcile_each_selected_contact(self):
+        order = make_order()
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=3, erp_asp_nr=7)
+        Address.objects.filter(pk=order.billing_address_id).update(erp_ans_nr=1, erp_asp_nr=4)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 3, "billing_ans_nr": 1,
+                      "billing_same_as_shipping": False, "billing_contact_same_as_shipping": False})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        result = {"customer": {
+            "defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
+            "addresses": [
+                {"addressSubNumber": 3, "isDefaultShipping": True, "isDefaultBilling": False,
+                 "contacts": [{"contactNumber": 7, "isDefault": False},
+                              {"contactNumber": 8, "isDefault": True}]},
+                {"addressSubNumber": 1, "isDefaultShipping": False, "isDefaultBilling": True,
+                 "contacts": [{"contactNumber": 4, "isDefault": True},
+                              {"contactNumber": 5, "isDefault": True}]},
+            ],
+        }}
+
+        OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
+        self.assertEqual(workflow.state["pending_contact_repairs"], [
+            {"address_sub_number": 1, "contact_number": 5, "is_default": False},
+            {"address_sub_number": 3, "contact_number": 8, "is_default": False},
+            {"address_sub_number": 3, "contact_number": 7, "is_default": True},
+        ])
+
+    def test_same_postal_address_cannot_select_two_different_contacts(self):
+        order = make_order()
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        Address.objects.filter(pk=order.billing_address_id).update(erp_ans_nr=0, erp_asp_nr=2)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0,
+                      "billing_contact_same_as_shipping": False})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        result = {"customer": {
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 1, "isDefault": True},
+                {"contactNumber": 2, "isDefault": False},
+            ]}],
+        }}
+        with self.assertRaisesMessage(ValueError, "verschiedenen Ansprechpartnern"):
+            OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
+
+    def test_missing_selected_contact_is_not_replaced_by_another(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        result = {"customer": {
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 2, "isDefault": True},
+            ]}],
+        }}
+        with self.assertRaisesMessage(ValueError, "existiert an Microtech-Anschrift 0 nicht eindeutig"):
+            OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
+
+    def test_multiple_defaults_without_selected_contact_are_ambiguous(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        result = {"customer": {
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 1, "isDefault": True},
+                {"contactNumber": 2, "isDefault": True},
+            ]}],
+        }}
+        with self.assertRaisesMessage(ValueError, "keine ausgewählte Microtech-AnspNr"):
+            OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
+
+    def test_one_wrong_default_without_local_contact_is_not_accepted(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        result = {"customer": {
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 2, "isDefault": True},
+            ]}],
+        }}
+        with self.assertRaisesMessage(ValueError, "keine ausgewählte Microtech-AnspNr"):
+            OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
+        with self.assertRaisesMessage(ValueError, "keine vollständige Microtech-AnsNr/AnspNr-Zuordnung"):
+            OrderSyncWorkflowService().submit_step(workflow, "write_vorgang")
+
+    def test_failed_contact_repair_readback_stops_before_order(self):
+        order = make_order()
+        order.billing_address = order.shipping_address
+        order.save(update_fields=("billing_address", "updated_at"))
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        state = OrderSyncWorkflowService()._initial_workflow_state(order)
+        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0,
+                      "contact_repair_required": True, "pending_contact_repairs": []})
+        workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
+        result = {"customer": {
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
+                           "isDefaultBilling": True, "contacts": [
+                {"contactNumber": 1, "isDefault": True},
+                {"contactNumber": 2, "isDefault": True},
+            ]}],
+        }}
+        with self.assertRaisesMessage(ValueError, "nach der Korrektur nicht eindeutig"):
+            OrderSyncWorkflowService()._apply_result(workflow, "verify_repaired_contacts", result)
+
+    def test_contact_remap_while_paused_is_not_overwritten(self):
+        order = make_order()
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
+        order = Order.objects.get(pk=order.pk)
+        workflow = MicrotechOrderSyncWorkflow.objects.create(
+            order=order, state=OrderSyncWorkflowService()._initial_workflow_state(order),
+        )
+        service = OrderSyncWorkflowService()
+        self.assertEqual(order.shipping_address.erp_asp_nr, 1)  # Cached relation.
+        Address.objects.filter(pk=order.shipping_address_id).update(erp_asp_nr=2)
+
+        self.assertEqual(service._target_contact_number(workflow, role="shipping"), 2)
+        with self.assertRaisesMessage(ValueError, "Ansprechpartner wurde seit dem Start"):
+            service.submit_step(workflow, "write_vorgang")
 
 
 class NextStepResolverTest(TestCase):
@@ -647,6 +1003,23 @@ class AdvanceHandlerTest(TestCase):
         self.assertEqual(order.shipping_address.erp_ans_nr, 12)
         self.assertEqual(order.shipping_address.erp_asp_nr, 3)
         self.assertEqual(order.shipping_address.erp_asp_id, 3)
+
+    def test_contact_mutation_without_number_fails_instead_of_succeeding(self):
+        order = make_order()
+        wf = MicrotechOrderSyncWorkflow.objects.create(
+            order=order,
+            status=MicrotechOrderSyncWorkflow.Status.WAITING,
+            current_step="shipping_contact",
+            state={"address_number": int(order.customer.erp_nr), "shipping_ans_nr": 12},
+        )
+
+        with self.assertRaisesMessage(ValueError, "keine AnspNr zurückgegeben"):
+            OrderSyncWorkflowService()._apply_result(
+                wf, "shipping_contact", {"contactPerson": {"addressSubNumber": 12}},
+            )
+
+        order.shipping_address.refresh_from_db()
+        self.assertIsNone(order.shipping_address.erp_asp_nr)
 
     def test_apply_contact_result_persists_zero_address_and_contact_identity(self):
         order = make_order()

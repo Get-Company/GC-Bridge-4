@@ -102,7 +102,15 @@ def _na1_field():
 def _address_trigger():
     from microtech.models import RuleTrigger
 
-    return RuleTrigger.objects.get(code="address_write")
+    trigger, _ = RuleTrigger.objects.get_or_create(
+        code="address_write",
+        defaults={
+            "label": "Anschrift schreiben",
+            "task_name": "customer.microtech_postal_address",
+            "context_root": "customer.Address",
+        },
+    )
+    return trigger
 
 
 def _company_rule():
@@ -201,12 +209,18 @@ def test_resolve_address_fields_uses_shopware_customer_company_for_na1_and_na2()
     group = MicrotechOrderRuleConditionGroup.objects.create(
         rule=company_rule,
         parent=None,
-        logic="all",
+        logic="any",
     )
     MicrotechOrderRuleCondition.objects.create(
         rule=company_rule,
         group=group,
         django_field_path="customer__company",
+        operator_code="is_not_empty",
+    )
+    MicrotechOrderRuleCondition.objects.create(
+        rule=company_rule,
+        group=group,
+        django_field_path="company",
         operator_code="is_not_empty",
     )
     MicrotechOrderRuleAction.objects.create(
@@ -241,6 +255,12 @@ def test_resolve_address_fields_uses_shopware_customer_company_for_na1_and_na2()
         django_field_path="customer__company",
         operator_code="is_empty",
     )
+    MicrotechOrderRuleCondition.objects.create(
+        rule=private_rule,
+        group=private_group,
+        django_field_path="company",
+        operator_code="is_empty",
+    )
     MicrotechOrderRuleAction.objects.create(
         rule=private_rule,
         action_type=MicrotechOrderRuleAction.ActionType.SET_FIELD,
@@ -254,16 +274,42 @@ def test_resolve_address_fields_uses_shopware_customer_company_for_na1_and_na2()
         target_value="{{ first_name }} {{ last_name }}",
     )
 
-    commercial_customer = Customer.objects.create(company="ACME GmbH")
+    commercial_customer = Customer.objects.create(erp_nr="910001", company="ACME GmbH")
     commercial_address = Address.objects.create(customer=commercial_customer)
     assert resolve_address_fields(commercial_address) == {
         "name1": "Firma",
         "name2": "ACME GmbH",
     }
 
-    private_customer = Customer.objects.create(company="")
+    # A Microtech-imported business can have empty company columns: the
+    # postal address itself carries "Firma" and the actual business name.
+    # The private rule must not replace it with the contact person's name.
+    imported_customer = Customer.objects.create(erp_nr="910002", company="")
+    imported_address = Address.objects.create(
+        customer=imported_customer,
+        company="Firma",
+        name1="firma",
+        name2="Kosmo-Data Abrechnungs-Service GmbH",
+        title="Frau",
+        first_name="Corina",
+        last_name="Kühling",
+    )
+    assert resolve_address_fields(imported_address) == {
+        "name1": "Firma",
+        "name2": "Kosmo-Data Abrechnungs-Service GmbH",
+    }
+
+    from customer.services.webshop_mapping import CustomerWebshopMappingService
+    assert CustomerWebshopMappingService().get_postal_address_mapping(address=imported_address) == {
+        "name1": "Firma",
+        "name2": "Kosmo-Data Abrechnungs-Service GmbH",
+    }
+
+    private_customer = Customer.objects.create(erp_nr="910003", company="")
     private_address = Address.objects.create(
         customer=private_customer,
+        name1="Herr",
+        name2="Max Mustermann",
         title="mr",
         first_name="Max",
         last_name="Mustermann",

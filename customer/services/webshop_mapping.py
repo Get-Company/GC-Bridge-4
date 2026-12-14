@@ -112,7 +112,7 @@ class CustomerWebshopMappingService(BaseService):
     def resolve_na2(cls, *, address: Address) -> str:
         """Return the company name or the full private name for Microtech ``Na2``."""
         if cls.is_company_address(address=address):
-            return cls._to_text(address.name1)
+            return cls.company_name_for_address(address=address)
 
         full_name = " ".join(
             value
@@ -123,20 +123,56 @@ class CustomerWebshopMappingService(BaseService):
 
     @classmethod
     def is_company_address(cls, *, address: Address) -> bool:
+        return bool(cls.company_name_for_address(address=address))
+
+    @classmethod
+    def company_name_for_address(cls, *, address: Address) -> str:
+        """Find the business name in either Shopware or Microtech address layout.
+
+        Shopware imports can keep the business in ``name1``. A Microtech
+        address imported back into the Bridge instead uses ``name1='Firma'``
+        and stores the business in ``name2``. The latter must not be mistaken
+        for the contact person's name when both ``company`` fields are empty.
+        A literal ``company='Firma'`` is a type marker, not a business name.
+        """
+        explicit_company = cls._to_text(address.company)
+        if explicit_company and explicit_company.casefold() != "firma":
+            return explicit_company
+
         company_candidate = cls._to_text(address.name1)
+        if company_candidate.casefold() == "firma":
+            name2 = cls._to_text(address.name2)
+            full_name = " ".join(
+                value for value in (
+                    cls._to_text(address.first_name), cls._to_text(address.last_name),
+                ) if value
+            )
+            if name2 and name2.casefold() not in {"firma", full_name.casefold()}:
+                return name2
+            return cls._customer_company_name(address)
         if not company_candidate:
-            return False
+            return cls._customer_company_name(address) if explicit_company else ""
         if cls.translate_salutation_to_de(company_candidate):
-            return False
+            return cls._customer_company_name(address) if explicit_company else ""
         if company_candidate.casefold() == cls._to_text(address.title).casefold():
-            return False
+            return cls._customer_company_name(address) if explicit_company else ""
 
         full_name = " ".join(
             value
             for value in (cls._to_text(address.first_name), cls._to_text(address.last_name))
             if value
         )
-        return not full_name or company_candidate.casefold() != full_name.casefold()
+        if full_name and company_candidate.casefold() == full_name.casefold():
+            return cls._customer_company_name(address) if explicit_company else ""
+        return company_candidate
+
+    @classmethod
+    def _customer_company_name(cls, address: Address) -> str:
+        try:
+            company = cls._to_text(address.customer.company)
+        except (AttributeError, Customer.DoesNotExist):
+            return ""
+        return company if company.casefold() != "firma" else ""
 
     @classmethod
     def translate_salutation_to_de(cls, value: Any) -> str:

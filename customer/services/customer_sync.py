@@ -8,7 +8,6 @@ from core.services import BaseService
 from customer.models import Address, Customer
 from microtech.services import MicrotechAdresseService, microtech_connection
 from microtech.services.anschrift import MicrotechAnschriftService
-from microtech.services.ansprechpartner import MicrotechAnsprechpartnerService
 
 
 def _to_int(value: Any) -> int | None:
@@ -43,8 +42,15 @@ class CustomerSyncService(BaseService):
             raise ValueError(f"Kunde mit AdrNr {erp_nr} nicht in Microtech gefunden.")
 
         customer_erp_nr = _to_str(address_service.get_field("AdrNr")) or erp_nr
+        remote_customer = (erp.request_customer(customer_erp_nr) or {}).get("customer") or {}
+        if _to_str(remote_customer.get("customerNumber")) != customer_erp_nr:
+            raise ValueError(f"Microtech lieferte keinen eindeutigen Kunden für AdrNr {customer_erp_nr}.")
+        contacts_by_address = self._load_contacts_by_address(customer=remote_customer)
+
         customer, _ = Customer.objects.get_or_create(erp_nr=customer_erp_nr)
         customer.name = _to_str(address_service.get_field("Na1"))
+        if not customer.company and customer.name.casefold() == "firma":
+            customer.company = _to_str(address_service.get_field("Na2"))
         customer.email = _to_str(address_service.get_field("EMail1"))
         customer.erp_id = _to_int(address_service.get_field("AdrId"))
         customer.save()
@@ -53,13 +59,9 @@ class CustomerSyncService(BaseService):
         standard_shipping_nr = _to_int(address_service.get_field("LiAnsNr"))
 
         anschrift_service = MicrotechAnschriftService(erp=erp)
-        ansprechpartner_service = MicrotechAnsprechpartnerService(erp=erp)
-        contacts_by_address = self._load_contacts_by_address(
-            ansprechpartner_service=ansprechpartner_service,
-            customer_erp_nr=customer_erp_nr,
-        )
 
         seen_local_address_ids: list[int] = []
+        selected_role_ids: dict[str, int | None] = {"is_shipping": None, "is_invoice": None}
         has_range = anschrift_service.set_range(
             from_range=[customer_erp_nr, 0],
             to_range=[customer_erp_nr, 999],
@@ -75,6 +77,19 @@ class CustomerSyncService(BaseService):
                 contact_rows = contacts_by_address.get(ans_nr, [])
                 if not contact_rows:
                     contact_rows = [self._empty_contact()]
+                default_contacts = [contact for contact in contact_rows if contact["is_default"]]
+                if len(default_contacts) == 1:
+                    selected_asp_nr = default_contacts[0]["asp_nr"]
+                elif len(contact_rows) == 1:
+                    selected_asp_nr = contact_rows[0]["asp_nr"]
+                else:
+                    selected_asp_nr = None
+                    if ans_nr in (standard_shipping_nr, standard_invoice_nr):
+                        logger.warning(
+                            "Microtech AdrNr {} AnsNr {} hat keinen eindeutigen Standard-Ansprechpartner; "
+                            "Bridge-Standardrollen bleiben ungesetzt.",
+                            customer_erp_nr, ans_nr,
+                        )
 
                 for contact_data in contact_rows:
                     address_email = _to_str(anschrift_service.get_field("EMail1")) or contact_data["email"]
@@ -97,8 +112,8 @@ class CustomerSyncService(BaseService):
                         "first_name": contact_data["first_name"],
                         "last_name": contact_data["last_name"],
                         "phone": contact_data["phone"],
-                        "is_shipping": ans_nr == standard_shipping_nr,
-                        "is_invoice": ans_nr == standard_invoice_nr,
+                        "is_shipping": ans_nr == standard_shipping_nr and contact_data["asp_nr"] == selected_asp_nr,
+                        "is_invoice": ans_nr == standard_invoice_nr and contact_data["asp_nr"] == selected_asp_nr,
                     }
                     address = self._upsert_local_address(
                         customer=customer,
@@ -108,10 +123,34 @@ class CustomerSyncService(BaseService):
                         asp_nr=contact_data["asp_nr"],
                         defaults=address_defaults,
                     )
-                    seen_local_address_ids.extend(address.__dict__.get("_shared_mapping_ids", [address.pk]))
+                    shared_ids = address.__dict__.get("_shared_mapping_ids", [address.pk])
+                    seen_local_address_ids.extend(shared_ids)
+                    for role in selected_role_ids:
+                        if address_defaults[role]:
+                            if len(shared_ids) == 1:
+                                selected_role_ids[role] = address.pk
+                            else:
+                                # One Microtech contact may back two distinct
+                                # Shopware address IDs. Preserve the existing
+                                # Bridge role owner instead of choosing the
+                                # first row returned by the database.
+                                prior = list(customer.addresses.filter(
+                                    pk__in=shared_ids, **{role: True},
+                                ).values_list("pk", flat=True))
+                                selected_role_ids[role] = prior[0] if len(prior) == 1 else None
+                                if len(prior) != 1:
+                                    logger.warning(
+                                        "Microtech AdrNr {} AnsNr {} hat mehrere Shopware-Zeilen ohne "
+                                        "eindeutige {}-Zuordnung; Bridge-Standardrolle bleibt ungesetzt.",
+                                        customer_erp_nr, ans_nr, role,
+                                    )
                 anschrift_service.range_next()
 
         if seen_local_address_ids:
+            customer.addresses.update(is_shipping=False, is_invoice=False)
+            for role, address_id in selected_role_ids.items():
+                if address_id is not None:
+                    customer.addresses.filter(pk=address_id).update(**{role: True})
             self._delete_stale_addresses(customer, seen_local_address_ids)
         else:
             logger.warning("Kunde {} hat keine Anschriften in Microtech.", customer_erp_nr)
@@ -153,10 +192,14 @@ class CustomerSyncService(BaseService):
         address = None
         if ans_id is not None and asp_id is not None:
             address = qs.filter(erp_ans_id=ans_id, erp_asp_id=asp_id).first()
-        if not address and ans_id is not None and asp_id is None:
+        if not address and ans_id is not None and asp_id is None and asp_nr is None:
             address = qs.filter(erp_ans_id=ans_id, erp_asp_id__isnull=True).first()
         if not address and ans_nr is not None and asp_nr is not None:
             address = qs.filter(erp_ans_nr=ans_nr, erp_asp_nr=asp_nr).first()
+        if not address and ans_id is not None and asp_id is None and asp_nr is not None:
+            address = qs.filter(
+                erp_ans_id=ans_id, erp_asp_id__isnull=True, erp_asp_nr__isnull=True,
+            ).first()
         if not address:
             address = qs.filter(erp_ans_nr=ans_nr, erp_asp_nr__isnull=True).first()
         if not address:
@@ -172,44 +215,49 @@ class CustomerSyncService(BaseService):
                 address._shared_mapping_ids = [row.pk for row in shared]
                 defaults = {key: value for key, value in defaults.items() if key.startswith("erp_")}
 
+        if asp_id is None and asp_nr is not None:
+            if address.pk and address.erp_asp_id is not None:
+                defaults.pop("erp_asp_id", None)
+            else:
+                defaults["erp_ans_id"] = None
+                defaults["erp_combined_id"] = None
+
         for field_name, field_value in defaults.items():
             setattr(address, field_name, field_value)
         address.save()
         return address
 
-    def _load_contacts_by_address(
-        self,
-        *,
-        ansprechpartner_service: MicrotechAnsprechpartnerService,
-        customer_erp_nr: str,
-    ) -> dict[int, list[dict[str, Any]]]:
-        """Read all contacts for one customer once and group them by AnsNr."""
-        has_contacts = ansprechpartner_service.set_range(
-            from_range=[customer_erp_nr, 0, 0],
-            to_range=[customer_erp_nr, 999, 999_999],
-        )
-        if not has_contacts:
-            return {}
-
+    def _load_contacts_by_address(self, *, customer: dict[str, Any]) -> dict[int, list[dict[str, Any]]]:
+        """Group the customer's GraphQL contacts, including their default flags."""
+        if not isinstance(customer.get("addresses"), list):
+            raise ValueError("Microtech lieferte keine vollständige Anschriftenliste.")
         contacts_by_address: dict[int, list[dict[str, Any]]] = {}
-        while not ansprechpartner_service.range_eof():
-            ans_nr = _to_int(ansprechpartner_service.get_field("AnsNr"))
-            if ans_nr is None:
-                ansprechpartner_service.range_next()
+        for address in customer["addresses"]:
+            if not isinstance(address, dict):
                 continue
-            contacts_by_address.setdefault(ans_nr, []).append(
-                {
-                    "asp_id": _to_int(ansprechpartner_service.get_field("ID")),
-                    "asp_nr": _to_int(ansprechpartner_service.get_field("AspNr")),
-                    "title": _to_str(ansprechpartner_service.get_field("Anr")),
-                    "first_name": _to_str(ansprechpartner_service.get_field("VNa")),
-                    "last_name": _to_str(ansprechpartner_service.get_field("NNa")),
-                    "email": _to_str(ansprechpartner_service.get_field("EMail1")),
-                    "phone": _to_str(ansprechpartner_service.get_field("Tel1")),
-                    "department": _to_str(ansprechpartner_service.get_field("Abt")),
-                }
-            )
-            ansprechpartner_service.range_next()
+            ans_nr = _to_int(address.get("addressSubNumber"))
+            if ans_nr is None:
+                continue
+            contacts = address.get("contacts") or []
+            if not isinstance(contacts, list):
+                raise ValueError(f"Microtech lieferte keine vollständigen Kontakte für AnsNr {ans_nr}.")
+            for contact in contacts:
+                if not isinstance(contact, dict):
+                    continue
+                asp_nr = _to_int(contact.get("contactNumber"))
+                if asp_nr is None:
+                    continue
+                contacts_by_address.setdefault(ans_nr, []).append({
+                    "asp_id": None,
+                    "asp_nr": asp_nr,
+                    "is_default": bool(contact.get("isDefault")),
+                    "title": _to_str(contact.get("salutation")),
+                    "first_name": _to_str(contact.get("firstName")),
+                    "last_name": _to_str(contact.get("lastName")),
+                    "email": _to_str(contact.get("email")),
+                    "phone": _to_str(contact.get("phone")),
+                    "department": _to_str(contact.get("department")),
+                })
         return contacts_by_address
 
     @staticmethod
@@ -217,6 +265,7 @@ class CustomerSyncService(BaseService):
         return {
             "asp_id": None,
             "asp_nr": None,
+            "is_default": True,
             "title": "",
             "first_name": "",
             "last_name": "",

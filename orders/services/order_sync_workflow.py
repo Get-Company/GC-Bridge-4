@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # Fehlermeldungs-Fragmente, die einen Probe-Fehlschlag als fachliches
 # "nicht gefunden" (Branch) statt als technischen Fehler kennzeichnen.
 NOT_FOUND_FRAGMENTS = ("nicht gefunden", "not found", "wurde nicht gefunden")
+MAX_CONTACT_REPAIRS = 20
 
 
 class OrderSyncWorkflowService(BaseService):
@@ -45,8 +46,10 @@ class OrderSyncWorkflowService(BaseService):
         "set_default_addresses",
         "clear_shipping_billing_default",
         "set_billing_postal_default",
-        "verify_default_addresses",
         "probe_vorgang",
+        "verify_default_addresses",
+        "repair_default_contacts",
+        "verify_repaired_contacts",
         "write_vorgang",
         "verify_vorgang_prices",
     )
@@ -88,6 +91,10 @@ class OrderSyncWorkflowService(BaseService):
         if step in ("clear_default_shipping_contact", "clear_default_billing_contact"):
             role = "shipping" if step == "clear_default_shipping_contact" else "billing"
             return bool(self._pending_default_contact_clear_refs(workflow, role=role))
+        if step == "repair_default_contacts":
+            return bool(state.get("pending_contact_repairs"))
+        if step == "verify_repaired_contacts":
+            return bool(state.get("contact_repair_required"))
         if step == "writeback_adrnr":
             # Die GraphQL-Resolution liefert für einen Shopware-Neukunden die
             # echte Microtech-Adressnummer zurück. Diese muss vor der
@@ -155,6 +162,19 @@ class OrderSyncWorkflowService(BaseService):
                 "Die aktuelle Zuordnung bleibt erhalten. Bitte den alten Sync abbrechen "
                 "und mit der aktuellen Zuordnung neu starten."
             )
+        selected_contacts = (workflow.state or {}).get("selected_contact_numbers") or {}
+        for role, expected_contact in selected_contacts.items():
+            if role not in ("shipping", "billing"):
+                continue
+            current_contact = self._contact_number_from_mappings(
+                mappings, workflow.state or {}, role=role,
+            )
+            if current_contact != _to_int(expected_contact):
+                raise ValueError(
+                    "Der ausgewählte Ansprechpartner wurde seit dem Start dieses "
+                    "Microtech-Ablaufs geändert. Bitte den alten Sync abbrechen "
+                    "und mit der aktuellen Zuordnung neu starten."
+                )
         for role, mapping in mappings.items():
             remembered = _to_int((workflow.state or {}).get(f"{role}_ans_nr"))
             if remembered is not None and mapping["ans_nr"] is not None and remembered != mapping["ans_nr"]:
@@ -469,22 +489,116 @@ class OrderSyncWorkflowService(BaseService):
                     )
         state["remote_default_contacts"] = defaults
 
-    def _target_contact_number(self, workflow: MicrotechOrderSyncWorkflow, *, role: str) -> int | None:
-        """Return the contact chosen for one order role, including shared pairs."""
-        shipping, billing = self._resolve_addresses(workflow.order)
-        address = shipping if role == "shipping" else billing
-        contact_number = _to_int(address.erp_asp_nr)
+    @staticmethod
+    def _contact_number_from_mappings(
+        mappings: dict[str, dict], state: dict[str, Any], *, role: str,
+    ) -> int | None:
+        contact_number = _to_int(mappings[role]["asp_nr"])
         if contact_number is not None:
             return contact_number
-
-        state = workflow.state or {}
         same_contact = state.get("billing_contact_same_as_shipping")
         if same_contact is None:
             same_contact = state.get("billing_same_as_shipping")
         if same_contact:
-            other = billing if role == "shipping" else shipping
-            return _to_int(other.erp_asp_nr)
+            other_role = "billing" if role == "shipping" else "shipping"
+            return _to_int(mappings[other_role]["asp_nr"])
         return None
+
+    def _target_contact_number(self, workflow: MicrotechOrderSyncWorkflow, *, role: str) -> int | None:
+        """Return the contact chosen for one order role, including shared pairs."""
+        # Relation objects on a long-running workflow can predate an operator's
+        # mapping change. The database row is authoritative for the next job.
+        return self._contact_number_from_mappings(
+            self._address_mappings(workflow), workflow.state or {}, role=role,
+        )
+
+    def _assert_selected_contacts_resolved(self, workflow: MicrotechOrderSyncWorkflow) -> None:
+        """Never submit a Vorgang when one address has no selected contact."""
+        mappings = self._address_mappings(workflow)
+        state = workflow.state or {}
+        address_numbers = self._target_default_ans_nrs(workflow)
+        selected_by_address: dict[int, int] = {}
+        for role, address_sub_number in zip(("shipping", "billing"), address_numbers):
+            contact_number = self._contact_number_from_mappings(mappings, state, role=role)
+            if address_sub_number is None or contact_number is None:
+                label = "Lieferanschrift" if role == "shipping" else "Rechnungsanschrift"
+                raise ValueError(
+                    f"Für die {label} ist keine vollständige Microtech-AnsNr/AnspNr-Zuordnung "
+                    "gespeichert. Der Vorgang wird nicht angelegt."
+                )
+            previous = selected_by_address.setdefault(address_sub_number, contact_number)
+            if previous != contact_number:
+                raise ValueError(
+                    "Liefer- und Rechnungsanschrift verwenden dieselbe Microtech-Anschrift "
+                    "mit verschiedenen Ansprechpartnern."
+                )
+
+    def _contact_repairs_for_snapshot(
+        self, workflow: MicrotechOrderSyncWorkflow, customer: dict[str, Any],
+        expected_address_numbers: tuple[int | None, int | None],
+    ) -> list[dict[str, int | bool]]:
+        """Plan bounded, idempotent flag updates from a fresh customer read."""
+        addresses = customer.get("addresses")
+        if not isinstance(addresses, list):
+            raise ValueError("microtech lieferte keine Ansprechpartner zur Abschlussprüfung.")
+        state = workflow.state or {}
+        mappings = self._address_mappings(workflow)
+        expected_contacts: dict[int, int] = {}
+        for role, address_sub_number in zip(("shipping", "billing"), expected_address_numbers):
+            contact_number = self._contact_number_from_mappings(mappings, state, role=role)
+            if contact_number is None:
+                label = "Lieferanschrift" if role == "shipping" else "Rechnungsanschrift"
+                raise ValueError(
+                    f"Für die {label} ist keine ausgewählte Microtech-AnspNr gespeichert. "
+                    "Der Vorgang wird nicht angelegt."
+                )
+            previous = expected_contacts.setdefault(address_sub_number, contact_number)
+            if previous != contact_number:
+                raise ValueError(
+                    "Liefer- und Rechnungsanschrift verwenden dieselbe Microtech-Anschrift "
+                    "mit verschiedenen Ansprechpartnern."
+                )
+
+        repairs: list[dict[str, int | bool]] = []
+        for address_sub_number, selected_contact in sorted(expected_contacts.items()):
+            matches = [
+                item for item in addresses if isinstance(item, dict)
+                and _to_int(item.get("addressSubNumber")) == address_sub_number
+            ]
+            if len(matches) != 1 or not isinstance(matches[0].get("contacts"), list):
+                raise ValueError(
+                    f"microtech lieferte keine eindeutige Kontaktliste für Anschrift {address_sub_number}."
+                )
+            contacts = matches[0]["contacts"]
+            selected = [
+                contact for contact in contacts if isinstance(contact, dict)
+                and _to_int(contact.get("contactNumber")) == selected_contact
+            ]
+            if len(selected) != 1:
+                raise ValueError(
+                    f"Der ausgewählte Ansprechpartner {selected_contact} existiert an "
+                    f"Microtech-Anschrift {address_sub_number} nicht eindeutig."
+                )
+            defaults = {
+                number for contact in contacts if isinstance(contact, dict)
+                and contact.get("isDefault")
+                if (number := _to_int(contact.get("contactNumber"))) is not None
+            }
+            if any(
+                isinstance(contact, dict) and contact.get("isDefault")
+                and _to_int(contact.get("contactNumber")) is None
+                for contact in contacts
+            ):
+                raise ValueError("microtech lieferte einen Standard-Ansprechpartner ohne Nummer.")
+            for old_contact in sorted(defaults - {selected_contact}):
+                repairs.append({"address_sub_number": address_sub_number,
+                                "contact_number": old_contact, "is_default": False})
+            if selected_contact not in defaults:
+                repairs.append({"address_sub_number": address_sub_number,
+                                "contact_number": selected_contact, "is_default": True})
+        if len(repairs) > MAX_CONTACT_REPAIRS:
+            raise ValueError("Zu viele widersprüchliche Standard-Ansprechpartner für eine sichere Korrektur.")
+        return repairs
 
     def _target_contact_address_sub_number(
         self,
@@ -633,7 +747,12 @@ class OrderSyncWorkflowService(BaseService):
         if address_number is None:
             raise ValueError("Order-Kunde hat keine numerische erp_nr; GraphQL-Upsert erfordert eine Adressnummer.")
 
-        return {
+        current_addresses = Address.objects.in_bulk((shipping.pk, billing.pk))
+        mappings = {
+            role: {"asp_nr": _to_int(current_addresses[address.pk].erp_asp_nr)}
+            for role, address in (("shipping", shipping), ("billing", billing))
+        }
+        state = {
             "erp_nr": erp_nr,
             "address_number": address_number,
             "requested_customer_number": erp_nr,
@@ -645,6 +764,14 @@ class OrderSyncWorkflowService(BaseService):
                 self._same_address(shipping, billing) and self._same_contact(shipping, billing)
             ),
         }
+        state["selected_contact_numbers"] = {
+            role: contact_number
+            for role in ("shipping", "billing")
+            if (contact_number := self._contact_number_from_mappings(
+                mappings, state, role=role,
+            )) is not None
+        }
+        return state
 
     def ensure_pending_for_order(
         self,
@@ -950,7 +1077,10 @@ class OrderSyncWorkflowService(BaseService):
         """Überträgt das Job-Ergebnis in den Workflow-Zustand."""
         from customer.services.customer_upsert_microtech import _to_int
 
-        if step in ("shipping_address", "billing_address", "shipping_contact", "billing_contact"):
+        if step in (
+            "shipping_address", "billing_address", "shipping_contact", "billing_contact",
+            "verify_default_addresses", "repair_default_contacts", "verify_repaired_contacts",
+        ):
             self._assert_address_mappings_current(workflow, job=job)
         state = dict(workflow.state or {})
         if step == "probe_customer":
@@ -1006,6 +1136,7 @@ class OrderSyncWorkflowService(BaseService):
             if step == "shipping_address" and state.get("billing_same_as_shipping") and sub is not None:
                 state["billing_ans_nr"] = state.get("shipping_ans_nr")
         elif step in ("shipping_contact", "billing_contact"):
+            role = "shipping" if step == "shipping_contact" else "billing"
             shipping, billing = self._resolve_addresses(workflow.order)
             address = shipping if step == "shipping_contact" else billing
             sub_key = "shipping_ans_nr" if step == "shipping_contact" else "billing_ans_nr"
@@ -1022,8 +1153,25 @@ class OrderSyncWorkflowService(BaseService):
                 state[sub_key] = sub
                 self._persist_address_sub_number(workflow=workflow, address=address, sub_number=sub, result=result)
             contact_number = self._contact_number_from_result(result, address_sub_number=sub)
-            if contact_number is not None:
-                self._persist_contact_number(address=address, contact_number=contact_number)
+            if contact_number is None:
+                label = "Lieferansprechpartner" if role == "shipping" else "Rechnungsansprechpartner"
+                raise ValueError(
+                    f"microtech hat für den {label} keine AnspNr zurückgegeben. "
+                    "Der Vorgang wird nicht angelegt."
+                )
+            selected_contact = self._target_contact_number(workflow, role=role)
+            if selected_contact is not None and selected_contact != contact_number:
+                raise ValueError(
+                    "microtech hat einen anderen Ansprechpartner als den ausgewählten zurückgegeben."
+                )
+            self._persist_contact_number(address=address, contact_number=contact_number)
+            mappings = self._address_mappings(workflow)
+            selected = dict(state.get("selected_contact_numbers") or {})
+            for role in ("shipping", "billing"):
+                effective = self._contact_number_from_mappings(mappings, state, role=role)
+                if effective is not None:
+                    selected[role] = effective
+            state["selected_contact_numbers"] = selected
         elif step in ("clear_default_shipping_address", "clear_default_billing_address"):
             if job is None:
                 raise ValueError(f"{step} ohne zugehörigen Microtech-Job.")
@@ -1035,7 +1183,7 @@ class OrderSyncWorkflowService(BaseService):
                 for number in self._pending_default_clear_nrs(workflow, role=role)
                 if number != submitted_sub_number
             ]
-        elif step == "verify_default_addresses":
+        elif step in ("verify_default_addresses", "verify_repaired_contacts"):
             customer = (result or {}).get("customer") or {}
             expected = self._target_default_ans_nrs(workflow)
             actual = (
@@ -1047,6 +1195,47 @@ class OrderSyncWorkflowService(BaseService):
                     "microtech hat die Standardanschriften nicht wie zugeordnet gespeichert: "
                     f"Lieferung/Rechnung {actual}, erwartet {expected}."
                 )
+            addresses = customer.get("addresses")
+            if not isinstance(addresses, list):
+                raise ValueError("microtech lieferte keine Anschriften zur Abschlussprüfung.")
+            for flag, selected_number in (
+                ("isDefaultShipping", expected[0]),
+                ("isDefaultBilling", expected[1]),
+            ):
+                flagged = [
+                    _to_int(address.get("addressSubNumber"))
+                    for address in addresses if isinstance(address, dict) and address.get(flag)
+                ]
+                if flagged != [selected_number]:
+                    raise ValueError(
+                        f"microtech hat {flag} nicht eindeutig auf Anschrift "
+                        f"{selected_number} gesetzt."
+                    )
+            repairs = self._contact_repairs_for_snapshot(workflow, customer, expected)
+            if step == "verify_repaired_contacts":
+                if repairs:
+                    raise ValueError(
+                        "microtech hat die Standard-Ansprechpartner nach der Korrektur "
+                        "nicht eindeutig übernommen."
+                    )
+            else:
+                state["pending_contact_repairs"] = repairs
+                state["contact_repair_required"] = bool(repairs)
+        elif step == "repair_default_contacts":
+            if job is None:
+                raise ValueError("Ansprechpartner-Korrektur ohne zugehörigen Microtech-Job.")
+            pending = list(state.get("pending_contact_repairs") or [])
+            if not pending:
+                raise ValueError("Ansprechpartner-Korrektur ohne offenen Auftrag.")
+            payload = job.request_payload or {}
+            submitted = {
+                "address_sub_number": _to_int(payload.get("addressSubNumber")),
+                "contact_number": _to_int(payload.get("contactNumber")),
+                "is_default": (payload.get("input") or {}).get("isDefault"),
+            }
+            if submitted != pending[0]:
+                raise ValueError("Ansprechpartner-Korrektur passt nicht mehr zum Workflow-Zustand.")
+            state["pending_contact_repairs"] = pending[1:]
         elif step in ("clear_default_shipping_contact", "clear_default_billing_contact"):
             if job is None:
                 raise ValueError(f"{step} ohne zugehörigen Microtech-Job.")
@@ -1141,6 +1330,7 @@ class OrderSyncWorkflowService(BaseService):
                 "clear_default_billing_address",
                 "clear_default_shipping_contact",
                 "clear_default_billing_contact",
+                "repair_default_contacts",
             ) and self._is_step_applicable(workflow, step)
             self._log_step(workflow, step, "cleanup_pending" if cleanup_pending else "completed")
             workflow.error_message = ""
@@ -1188,6 +1378,8 @@ class OrderSyncWorkflowService(BaseService):
         """Submittet einen Customer-Remote-Step an den Sentinel."""
         if step in self.STEP_ORDER and step not in ("probe_vorgang", "verify_vorgang_prices"):
             self._assert_address_mappings_current(workflow)
+        if step == "write_vorgang":
+            self._assert_selected_contacts_resolved(workflow)
         order = workflow.order
         shipping, billing = self._resolve_addresses(order)
         state = workflow.state or {}
@@ -1201,7 +1393,7 @@ class OrderSyncWorkflowService(BaseService):
             operation = "requestCustomer"
             submit = lambda: client.submit_request_customer(state["erp_nr"])
             payload = {"customerNumber": state["erp_nr"]}
-        elif step == "verify_default_addresses":
+        elif step in ("verify_default_addresses", "verify_repaired_contacts"):
             kind = MicrotechGraphQLJob.Kind.CUSTOMER_READ
             operation = "requestCustomer"
             submit = lambda: client.submit_request_customer(state["erp_nr"])
@@ -1341,6 +1533,27 @@ class OrderSyncWorkflowService(BaseService):
                 address_sub_number,
                 contact_number,
                 input_data,
+            )
+            payload = {
+                "addressNumber": address_number,
+                "addressSubNumber": address_sub_number,
+                "contactNumber": contact_number,
+                "input": input_data,
+            }
+        elif step == "repair_default_contacts":
+            pending = state.get("pending_contact_repairs") or []
+            if not isinstance(pending, list) or not pending:
+                raise ValueError("Ansprechpartner-Korrektur ohne offenen Auftrag.")
+            repair = pending[0]
+            address_sub_number = _to_int(repair.get("address_sub_number"))
+            contact_number = _to_int(repair.get("contact_number"))
+            is_default = repair.get("is_default")
+            if address_sub_number is None or contact_number is None or type(is_default) is not bool:
+                raise ValueError("Ungültiger Ansprechpartner-Korrekturschritt.")
+            operation = "updateContactPerson"
+            input_data = {"isDefault": is_default}
+            submit = lambda: client.submit_update_contact_person(
+                address_number, address_sub_number, contact_number, input_data,
             )
             payload = {
                 "addressNumber": address_number,

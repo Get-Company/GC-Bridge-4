@@ -172,6 +172,19 @@ class MicrotechCustomerTaxRuleTest(SimpleTestCase):
             mapping_service.get_postal_address_mapping(address=private_address)["name2"],
             "Max Muster",
         )
+        marker_address = Address(
+            customer=Customer(company="Kosmo-Data Abrechnungsservice GmbH"),
+            company="Firma",
+            name1="Firma",
+            name2="Corina Kühling",
+            title="Frau",
+            first_name="Corina",
+            last_name="Kühling",
+        )
+        self.assertEqual(
+            mapping_service.get_postal_address_mapping(address=marker_address),
+            {"name1": "Firma", "name2": "Kosmo-Data Abrechnungsservice GmbH"},
+        )
         self.assertEqual(
             upsert_service._build_postal_address_input(
                 address=company_address,

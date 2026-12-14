@@ -1782,12 +1782,12 @@ class CustomerSyncDirectionService(BaseService):
             raise ValueError("Eine gültige Django-Adresse ist erforderlich.") from exc
 
         role_fields = {
-            "billing": ("is_invoice", "defaultBillingAddressId", "defaultBillingAddressNumber"),
-            "shipping": ("is_shipping", "defaultShippingAddressId", "defaultShippingAddressNumber"),
+            "billing": ("is_invoice", "defaultBillingAddressId"),
+            "shipping": ("is_shipping", "defaultShippingAddressId"),
         }
         if role not in role_fields:
             raise ValueError("Rolle muss 'billing' oder 'shipping' sein.")
-        django_field, shopware_field, microtech_field = role_fields[role]
+        django_field, shopware_field = role_fields[role]
 
         address = Address.objects.select_related("customer").filter(pk=django_address_id).first()
         if not address:
@@ -1837,23 +1837,144 @@ class CustomerSyncDirectionService(BaseService):
         }
         if shopware_address_id not in shopware_address_ids:
             raise ValueError("Die SW6-Adresse gehört nicht zu diesem Shopware-Kunden.")
+        if follow_shopware and _to_str(shopware_customer.get(shopware_field)).lower() != shopware_address_id:
+            raise ValueError("Die Shopware-Standardadresse wurde geändert. Bitte erneut suchen.")
+
+        from customer.services.customer_upsert_microtech import (
+            CustomerUpsertMicrotechService, _to_int as _mt_int,
+        )
+
+        contact_service = CustomerUpsertMicrotechService()
+        with microtech_connection() as microtech_client:
+            remote = contact_service._customer_from_result(microtech_client.request_customer(erp_nr))
+            remote_addresses = remote.get("addresses")
+            if not isinstance(remote_addresses, list):
+                raise ValueError("Microtech lieferte keine vollständige Anschriftenliste.")
+            selected_remote = next(
+                (item for item in remote_addresses if isinstance(item, dict)
+                 and _mt_int(item.get("addressSubNumber")) == microtech_address_number),
+                None,
+            )
+            if selected_remote is None:
+                raise ValueError("Die ausgewählte Microtech-Anschrift existiert nicht mehr.")
+            other_shopware_field = (
+                "defaultShippingAddressId" if role == "billing"
+                else "defaultBillingAddressId"
+            )
+            other_shopware_id = _to_str(shopware_customer.get(other_shopware_field)).lower()
+            other_local = None
+            if _UUID_RE.fullmatch(other_shopware_id):
+                if other_shopware_id == shopware_address_id:
+                    other_local = address
+                else:
+                    other_candidates = Address.objects.filter(
+                        customer=customer, api_id__iexact=other_shopware_id,
+                    )
+                    other_role = "is_shipping" if role == "billing" else "is_invoice"
+                    flagged = other_candidates.filter(**{other_role: True})
+                    flagged_count = flagged.count()
+                    if flagged_count == 1:
+                        other_local = flagged.first()
+                    elif flagged_count > 1 or other_candidates.count() > 1:
+                        raise ValueError(
+                            "Die andere Shopware-Standardadresse hat mehrere lokale Ansprechpartner. "
+                            "Bitte die Zuordnung zuerst bereinigen."
+                        )
+                    else:
+                        other_local = other_candidates.first()
+            other_number = _mt_int(other_local.erp_ans_nr) if other_local else None
+            if other_number is None or not any(
+                isinstance(item, dict) and _mt_int(item.get("addressSubNumber")) == other_number
+                for item in remote_addresses
+            ):
+                raise ValueError(
+                    "Die andere Shopware-Standardadresse ist nicht mit einer Microtech-Anschrift zugeordnet."
+                )
+            shipping_number = other_number if role == "billing" else microtech_address_number
+            billing_number = microtech_address_number if role == "billing" else other_number
+            selected_contact = _mt_int(address.erp_asp_nr)
+            other_contact = _mt_int(other_local.erp_asp_nr)
+            if selected_contact is None:
+                raise ValueError(
+                    "Der ausgewählten Bridge-Adresse fehlt die Microtech-Ansprechpartnernummer. "
+                    "Bitte zuerst den Ansprechpartner zuordnen."
+                )
+            if other_contact is None:
+                other_remote = next(
+                    item for item in remote_addresses if isinstance(item, dict)
+                    and _mt_int(item.get("addressSubNumber")) == other_number
+                )
+                remote_defaults = [
+                    _mt_int(item.get("contactNumber"))
+                    for item in other_remote.get("contacts") or []
+                    if isinstance(item, dict) and item.get("isDefault")
+                    and _mt_int(item.get("contactNumber")) is not None
+                ]
+                if len(remote_defaults) != 1:
+                    raise ValueError(
+                        "Der anderen Standardanschrift fehlt ein eindeutiger Microtech-Ansprechpartner. "
+                        "Bitte zuerst den Ansprechpartner zuordnen."
+                    )
+                other_contact = remote_defaults[0]
+            contact_pairs = {
+                (sub_number, contact_number)
+                for sub_number, contact_number in (
+                    (microtech_address_number, selected_contact),
+                    (other_number, other_contact),
+                )
+                if contact_number is not None
+            }
+            if len({sub for sub, _ in contact_pairs}) != len(contact_pairs):
+                raise ValueError("Eine Microtech-Anschrift kann nur einen Standard-Ansprechpartner haben.")
+            for sub_number, contact_number in contact_pairs:
+                remote_address = next(
+                    item for item in remote_addresses if isinstance(item, dict)
+                    and _mt_int(item.get("addressSubNumber")) == sub_number
+                )
+                if not any(
+                    isinstance(item, dict) and _mt_int(item.get("contactNumber")) == contact_number
+                    for item in remote_address.get("contacts") or []
+                ):
+                    raise ValueError("Ein ausgewählter Microtech-Ansprechpartner existiert nicht mehr.")
+            shipping_local = address if role == "shipping" else other_local
+            billing_local = address if role == "billing" else other_local
+            if shipping_local is None or billing_local is None:
+                raise ValueError("Liefer- und Rechnungsanschrift müssen lokal zugeordnet sein.")
+            tax_category = contact_service._build_customer_input(
+                customer=customer, address=shipping_local, billing_address=billing_local,
+            ).get("taxCategory")
+
+            # Validate both remote identities before writing either system.
+            if not follow_shopware:
+                shopware_service.update_customer(
+                    shopware_customer_id,
+                    {shopware_field: shopware_address_id},
+                )
+            for sub_number, contact_number in sorted(contact_pairs):
+                contact_service._clear_existing_default_contact_flags(
+                    client=microtech_client,
+                    address_number=int(erp_nr),
+                    customer=remote,
+                    address_sub_number=sub_number,
+                    selected_contact_number=contact_number,
+                )
+                microtech_client.update_contact_person(
+                    int(erp_nr), sub_number, contact_number,
+                    {"isDefault": True},
+                )
+            verified = contact_service.set_default_address_pair(
+                client=microtech_client,
+                erp_nr=erp_nr,
+                shipping_ans_nr=shipping_number,
+                billing_ans_nr=billing_number,
+                tax_category=tax_category,
+            )
+            for sub_number, contact_number in contact_pairs:
+                contact_service.verify_selected_contact(verified, sub_number, contact_number)
 
         # Both remote writes are performed before Django changes its local
         # flags. A failed remote write therefore cannot make the comparison
         # screen claim a fully synchronized default assignment.
-        if follow_shopware:
-            if _to_str(shopware_customer.get(shopware_field)).lower() != shopware_address_id:
-                raise ValueError("Die Shopware-Standardadresse wurde geändert. Bitte erneut suchen.")
-        else:
-            shopware_service.update_customer(
-                shopware_customer_id,
-                {shopware_field: shopware_address_id},
-            )
-        with microtech_connection() as microtech_client:
-            microtech_client.update_customer(
-                erp_nr,
-                {microtech_field: microtech_address_number},
-            )
 
         with transaction.atomic():
             locked_customer = Customer.objects.select_for_update().filter(pk=customer.pk).first()
@@ -1861,12 +1982,9 @@ class CustomerSyncDirectionService(BaseService):
                 raise ValueError("Django-Kunde wurde zwischenzeitlich geändert.")
             locked_addresses = locked_customer.addresses
             locked_addresses.update(**{django_field: False})
-            # One Microtech postal address can have multiple contact persons.
-            # All local rows for that Anschrift mirror its shared default role.
-            if follow_shopware:
-                locked_addresses.filter(api_id__iexact=shopware_address_id).update(**{django_field: True})
-            else:
-                locked_addresses.filter(erp_ans_nr=microtech_address_number).update(**{django_field: True})
+            # One Microtech postal address can have multiple contacts. Only
+            # the explicitly selected Bridge contact owns this default role.
+            locked_addresses.filter(pk=django_address_id).update(**{django_field: True})
 
         logger.info(
             "Address default synchronized: customer={} role={} django_address={} shopware_address={} microtech_ans_nr={}",

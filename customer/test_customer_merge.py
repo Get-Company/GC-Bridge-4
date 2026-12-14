@@ -6,8 +6,9 @@ from pathlib import Path
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase
 
+from customer.models import Address, Customer
 from customer.services.customer_merge import (
     CustomerDeleteService,
     CustomerIdUpdateService,
@@ -1452,40 +1453,189 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
     def test_set_address_default_writes_all_three_systems(
         self, customer_service, customer_model, address_model, atomic, microtech_connection
     ):
+        from customer.test_customer_upsert_microtech import _FakeMicrotechClient
+
         customer = MagicMock(pk=7, erp_nr="10001", api_id="a" * 32)
         address = MagicMock(
             pk=42,
             customer=customer,
             api_id="b" * 32,
             erp_ans_nr=3,
+            erp_asp_nr=0,
         )
+        other_address = MagicMock(pk=43, api_id="c" * 32, erp_ans_nr=2, erp_asp_nr=None)
+        microtech_client = _FakeMicrotechClient()
+        microtech_client.customer = {
+            "customerNumber": "10001",
+            "defaultShippingAddressNumber": 1,
+            "defaultBillingAddressNumber": 1,
+            "addresses": [
+                {"addressSubNumber": 1, "isDefaultShipping": True,
+                 "isDefaultBilling": True, "contacts": []},
+                {"addressSubNumber": 2, "isDefaultShipping": False,
+                 "isDefaultBilling": False,
+                 "contacts": [{"contactNumber": 0, "isDefault": True}]},
+                {"addressSubNumber": 3, "isDefaultShipping": False,
+                 "isDefaultBilling": False,
+                 "contacts": [{"contactNumber": 0, "isDefault": False}]},
+            ],
+        }
+        microtech_connection.return_value.__enter__.return_value = microtech_client
         address_model.objects.select_related.return_value.filter.return_value.first.return_value = address
+        address_model.objects.filter.return_value.first.return_value = other_address
+        address_model.objects.filter.return_value.count.return_value = 1
+        address_model.objects.filter.return_value.filter.return_value.count.return_value = 0
         customer_model.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
         atomic.return_value.__enter__.return_value = None
         atomic.return_value.__exit__.return_value = False
         customer_service.return_value.get_by_customer_number.return_value = {
             "data": [{
                 "id": "a" * 32,
-                "attributes": {"addresses": [{"id": "b" * 32}]},
+                "attributes": {
+                    "addresses": [{"id": "b" * 32}, {"id": "c" * 32}],
+                    "defaultShippingAddressId": "c" * 32,
+                },
             }],
         }
 
-        result = CustomerSyncDirectionService().set_address_default(
-            erp_nr="10001", django_address_id=42, role="billing",
-        )
+        with patch(
+            "customer.services.customer_upsert_microtech.CustomerUpsertMicrotechService._build_customer_input",
+            return_value={"taxCategory": 1},
+        ) as build_customer_input:
+            result = CustomerSyncDirectionService().set_address_default(
+                erp_nr="10001", django_address_id=42, role="billing",
+            )
 
         self.assertEqual(result["role"], "billing")
+        self.assertIs(build_customer_input.call_args.kwargs["address"], other_address)
         customer_service.return_value.update_customer.assert_called_once_with(
             "a" * 32,
             {"defaultBillingAddressId": "b" * 32},
         )
-        microtech_connection.return_value.__enter__.return_value.update_customer.assert_called_once_with(
-            "10001",
-            {"defaultBillingAddressNumber": 3},
+        self.assertEqual(
+            microtech_client.update_customer_calls[-1],
+            ("10001", {"defaultShippingAddressNumber": 2,
+                       "defaultBillingAddressNumber": 3, "taxCategory": 1}),
+        )
+        self.assertEqual(
+            [a["addressSubNumber"] for a in microtech_client.customer["addresses"] if a["isDefaultShipping"]],
+            [2],
+        )
+        self.assertEqual(
+            [a["addressSubNumber"] for a in microtech_client.customer["addresses"] if a["isDefaultBilling"]],
+            [3],
+        )
+        self.assertEqual(
+            [c["contactNumber"] for c in microtech_client.customer["addresses"][2]["contacts"] if c["isDefault"]],
+            [0],
         )
         customer.addresses.update.assert_called_once_with(is_invoice=False)
-        customer.addresses.filter.assert_called_once_with(erp_ans_nr=3)
+        customer.addresses.filter.assert_called_once_with(pk=42)
         customer.addresses.filter.return_value.update.assert_called_once_with(is_invoice=True)
+
+
+class CustomerDefaultContactIntegrationTest(TestCase):
+    @patch("microtech.services.microtech_connection")
+    @patch("shopware.services.CustomerService")
+    def test_missing_other_role_contact_is_rejected_before_writes(self, shopware_service, connection):
+        customer = Customer.objects.create(erp_nr="10001", api_id="a" * 32)
+        shipping = Address.objects.create(
+            customer=customer, api_id="c" * 32, erp_ans_nr=2, erp_asp_nr=6,
+        )
+        Address.objects.create(
+            customer=customer, api_id="b" * 32, erp_ans_nr=1,
+            erp_asp_nr=None, is_invoice=True,
+        )
+        client = MagicMock()
+        client.request_customer.return_value = {"customer": {
+            "customerNumber": "10001", "addresses": [
+                {"addressSubNumber": 1, "contacts": [
+                    {"contactNumber": 4, "isDefault": True},
+                    {"contactNumber": 5, "isDefault": True},
+                ]},
+                {"addressSubNumber": 2, "contacts": [
+                    {"contactNumber": 6, "isDefault": False},
+                ]},
+            ],
+        }}
+        connection.return_value.__enter__.return_value = client
+        shopware_service.return_value.get_by_customer_number.return_value = {
+            "data": [{"id": "a" * 32, "attributes": {
+                "addresses": [{"id": "b" * 32}, {"id": "c" * 32}],
+                "defaultBillingAddressId": "b" * 32,
+            }}],
+        }
+
+        with self.assertRaisesRegex(ValueError, "eindeutiger Microtech-Ansprechpartner"):
+            CustomerSyncDirectionService().set_address_default(
+                erp_nr="10001", django_address_id=shipping.pk, role="shipping",
+            )
+
+        client.update_contact_person.assert_not_called()
+        client.update_customer.assert_not_called()
+        shopware_service.return_value.update_customer.assert_not_called()
+
+    @patch("customer.services.customer_upsert_microtech.CustomerUpsertMicrotechService._build_customer_input",
+           return_value={"taxCategory": 1})
+    @patch("microtech.services.microtech_connection")
+    @patch("shopware.services.CustomerService")
+    def test_selected_contact_is_sole_default_for_each_postal_role(self, shopware_service, connection, _build):
+        from customer.test_customer_upsert_microtech import _FakeMicrotechClient
+
+        customer = Customer.objects.create(erp_nr="10001", api_id="a" * 32)
+        billing = Address.objects.create(
+            customer=customer, api_id="b" * 32, erp_ans_nr=1, erp_asp_nr=4,
+            first_name="Berta", is_invoice=True,
+        )
+        shipping = Address.objects.create(
+            customer=customer, api_id="c" * 32, erp_ans_nr=2, erp_asp_nr=6,
+            first_name="Sophie", is_shipping=True,
+        )
+        old_shipping_contact = Address.objects.create(
+            customer=customer, api_id="c" * 32, erp_ans_nr=2, erp_asp_nr=7,
+            first_name="Ramona", is_shipping=True,
+        )
+        client = _FakeMicrotechClient()
+        client.customer = {
+            "customerNumber": "10001", "defaultShippingAddressNumber": 1,
+            "defaultBillingAddressNumber": 1,
+            "addresses": [
+                {"addressSubNumber": 1, "isDefaultShipping": True,
+                 "isDefaultBilling": True,
+                 "contacts": [{"contactNumber": 4, "isDefault": True}]},
+                {"addressSubNumber": 2, "isDefaultShipping": False,
+                 "isDefaultBilling": False,
+                 "contacts": [{"contactNumber": 6, "isDefault": False},
+                              {"contactNumber": 7, "isDefault": True}]},
+            ],
+        }
+        connection.return_value.__enter__.return_value = client
+        shopware_service.return_value.get_by_customer_number.return_value = {
+            "data": [{"id": "a" * 32, "attributes": {
+                "addresses": [{"id": "b" * 32}, {"id": "c" * 32}],
+                "defaultBillingAddressId": "b" * 32,
+                "defaultShippingAddressId": "b" * 32,
+            }}],
+        }
+
+        CustomerSyncDirectionService().set_address_default(
+            erp_nr="10001", django_address_id=shipping.pk, role="shipping",
+        )
+
+        self.assertEqual(client.customer["defaultShippingAddressNumber"], 2)
+        self.assertEqual(client.customer["defaultBillingAddressNumber"], 1)
+        self.assertEqual(
+            [c["contactNumber"] for c in client.customer["addresses"][0]["contacts"] if c["isDefault"]],
+            [4],
+        )
+        self.assertEqual(
+            [c["contactNumber"] for c in client.customer["addresses"][1]["contacts"] if c["isDefault"]],
+            [6],
+        )
+        self.assertEqual(list(customer.addresses.filter(is_shipping=True).values_list("pk", flat=True)), [shipping.pk])
+        self.assertEqual(list(customer.addresses.filter(is_invoice=True).values_list("pk", flat=True)), [billing.pk])
+        old_shipping_contact.refresh_from_db()
+        self.assertFalse(old_shipping_contact.is_shipping)
 
 
 class CustomerMergeDjangoMutationViewTest(SimpleTestCase):
