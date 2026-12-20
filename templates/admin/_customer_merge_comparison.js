@@ -339,7 +339,7 @@ function addressTransferArrows(nr, source, address) {
   const row = searchData[nr] || {};
   const person = address.contactName || address.label || '';
   const arrow = (action, left, target, disabledReason = '') => {
-    const label = disabledReason || [person, address.street, 'Nach ' + target + ' übernehmen'].filter(Boolean).join(' · ');
+    const label = [person, address.street, 'Nach ' + target + ' übernehmen', disabledReason].filter(Boolean).join(' · ');
     return `<button type="button" class="comparison-address-copy${left ? ' comparison-address-copy-left' : ''}"
       data-transfer="${action}" aria-label="${esc(label)}" title="${esc(label)}"
       ${disabledReason ? 'disabled' : ''} onclick="transferMergeAddress(this)">
@@ -348,8 +348,13 @@ function addressTransferArrows(nr, source, address) {
   };
   if (source === 'shopware' && address.id) return arrow('from-shopware', false, 'Bridge');
   if (source === 'django' && address.id) {
-    return arrow('to-shopware', true, 'SW6', row.shopware?.id ? '' : 'Shopkunde fehlt.')
-      + arrow('to-microtech', false, 'microtech', String(row.microtech?.erp_nr) === String(nr) ? '' : 'microtech-Kunde fehlt.');
+    const shopMissing = !row.shopware?.id && getCellState(nr, 'shopware') === 'not_found';
+    const missingHint = 'Kein Shopkonto vorhanden';
+    const shopArrow = arrow('to-shopware', true, 'SW6', row.shopware?.id ? '' : shopMissing ? missingHint : 'SW6 nicht verfügbar');
+    const microtechArrow = arrow('to-microtech', false, 'microtech', String(row.microtech?.erp_nr) === String(nr) ? '' : 'microtech-Kunde fehlt.');
+    return shopMissing
+      ? `<div class="shop-account-hint">${shopArrow}<span>${missingHint}</span></div>${microtechArrow}`
+      : shopArrow + microtechArrow;
   }
   if (source === 'microtech' && address.microtechAddressNumber !== '' && (!address.contactCount || address.contacts.length)) {
     return arrow('from-microtech', true, 'Bridge');

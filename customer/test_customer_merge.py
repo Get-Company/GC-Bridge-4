@@ -2694,6 +2694,26 @@ assert.equal((comparisonHtml.match(/comparison-address-cell/g) || []).length, 9)
 assert.ok(comparisonHtml.includes('Stammdaten'));
 ''')
 
+    def test_missing_shop_account_explains_disabled_address_transfer(self):
+        self.run_js(r'''
+const nr = '10001';
+const address = {id: 42};
+searchData[nr] = {microtech: {erp_nr: nr}};
+const arrows = () => addressTransferArrows(nr, 'django', address);
+const hint = '<span>Kein Shopkonto vorhanden</span>';
+for (const state of ['loading', 'failed', 'not_found']) {
+  getCellState = () => state;
+  const html = arrows();
+  assert.match(html, /data-transfer="to-shopware"[^>]*\bdisabled\b/);
+  assert.equal(html.includes(hint), state === 'not_found');
+  assert.doesNotMatch(html, /data-transfer="to-microtech"[^>]*\bdisabled\b/);
+}
+searchData[nr].shopware = {id: 'a'.repeat(32)};
+getCellState = () => 'found';
+assert.doesNotMatch(arrows(), /\bdisabled\b/);
+assert.ok(!arrows().includes(hint));
+''')
+
     def test_large_address_comparison_renders_in_pages(self):
         self.run_js(r'''
 searchData = {
