@@ -34,7 +34,7 @@
     </mj-column></mj-section>
     <mj-section css-class="editor-headline" padding="20px"><mj-column>
       <mj-text align="center" font-size="40px" line-height="52px" padding-top="8px" padding-bottom="8px"><h1 style="font-size:40px;line-height:52px;margin:0">{{ content.headline }}</h1></mj-text>
-      <mj-text align="{{ subtitle_align }}" color="#8a8a8a" font-family="{{ title_font }}" font-size="28px" line-height="38px" padding-top="4px" padding-bottom="4px">{{ content.subheadline }}</mj-text>
+      {% if content.subheadline %}<mj-text align="{{ subtitle_align }}" color="#8a8a8a" font-family="{{ title_font }}" font-size="28px" line-height="38px" padding-top="4px" padding-bottom="4px">{{ content.subheadline }}</mj-text>{% endif %}
     </mj-column></mj-section>
     {% if content.certs_image_url %}
     <mj-section css-class="editor-certificates" padding="0"><mj-column>
@@ -48,6 +48,17 @@
     <mj-section padding-top="0"><mj-column>
       <mj-text>{{ content.intro|linebreaksbr }}</mj-text>
     </mj-column></mj-section>
+    {% if content.intro_image_url %}
+    <mj-section css-class="editor-intro-image" padding="0 20px 12px"><mj-column>
+      <mj-image width="400px" src="{{ content.intro_image_url }}" alt="Fröhliche Weihnachten und ein gesundes neues Jahr" />
+    </mj-column></mj-section>
+    {% endif %}
+    {% if content.intro_signoff or content.intro_after_text %}
+    <mj-section css-class="editor-intro-signoff" padding-top="0"><mj-column>
+      {% if content.intro_signoff %}<mj-text font-size="16px" line-height="24px"><strong>{{ content.intro_signoff }}</strong></mj-text>{% endif %}
+      {% if content.intro_after_text %}<mj-text>{{ content.intro_after_text|linebreaksbr }}</mj-text>{% endif %}
+    </mj-column></mj-section>
+    {% endif %}
     <mj-section css-class="editor-products"><mj-column>
       <mj-text align="center" line-height="40px" padding-top="5px" padding-bottom="5px"><h2 style="font-size:30px;line-height:40px;margin:0">{{ content.product_heading }}</h2></mj-text>
     </mj-column></mj-section>

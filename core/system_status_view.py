@@ -27,7 +27,7 @@ TASK_LABELS: dict[str, str] = {
     "mappei.scrape_daily_prices": "Mappei Preise scrapen",
     "hr.sync_holidays": "Ferien & Feiertage synchronisieren",
     "hr.year_transition": "HR Jahreswechsel",
-    "emails.queue_due_campaigns_before_send": "E-Mail-Kampagnen vor Sendedatum rendern",
+    "emails.queue_due_campaigns_before_send": "E-Mail-Kampagnen zum Sendedatum einreihen",
 }
 
 _WORKERS_CACHE: dict[str, Any] = {"checked_at": 0.0, "value": None}

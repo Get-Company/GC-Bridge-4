@@ -29,7 +29,7 @@
           <option value="exported" {% if campaign.status == 'exported' %}selected{% endif %}>Exportiert (inaktiv)</option>
         </select>
         <small>
-          <strong>Entwurf:</strong> wird nicht versendet. <strong>Bereit:</strong> wird etwa 24 Stunden vor dem Sendedatum in die Versand-Queue gestellt.
+          <strong>Entwurf:</strong> wird nicht versendet. <strong>Bereit:</strong> wird bei freigegebenem Serienversand zum Sendedatum in die Warteschlange gestellt; der Versand beginnt dann.
           <strong>Exportiert:</strong> Kennzeichnung für extern verwendete oder abgeschlossene Kampagnen; kein automatischer Versand.
           {% if campaign.send_at %}Sendedatum: {{ campaign.send_at|date:"d.m.Y H:i" }} Uhr.{% else %}<strong>Vor der Aktivierung muss in den Kampagnendaten ein Sendedatum gesetzt werden.</strong>{% endif %}
         </small>
@@ -72,6 +72,12 @@
         <label for="intro">Einleitung</label>
         <textarea id="intro" data-field="intro" rows="7">{{ content.intro }}</textarea>
         <small>Leerzeilen werden als Absätze angezeigt. Der Empfängername wird beim Versand eingesetzt.</small>
+        <label for="intro_image_url">Grafik nach dem Intro · optional</label>
+        <input id="intro_image_url" data-field="intro_image_url" type="url" value="{{ content.intro_image_url }}" placeholder="https://…">
+        <label for="intro_signoff">Gruß unter der Grafik · optional</label>
+        <input id="intro_signoff" data-field="intro_signoff" type="text" value="{{ content.intro_signoff }}">
+        <label for="intro_after_text">Text nach dem Gruß · optional</label>
+        <textarea id="intro_after_text" data-field="intro_after_text" rows="5">{{ content.intro_after_text }}</textarea>
       </section>
       <section class="editor-card" data-anchor="editor-products">
         <span class="eyebrow">Produkte</span>

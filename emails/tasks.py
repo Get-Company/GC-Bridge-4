@@ -34,6 +34,7 @@ def _shopware_activation_fingerprint(campaign, items, *, phase: str) -> str:
     payload = {
         "campaign": campaign.pk,
         "send_at": campaign.send_at.isoformat(),
+        "price_end_at": (campaign.editor_content or {}).get("price_end_at", ""),
         "phase": phase,
         "products": [
             {
@@ -54,7 +55,7 @@ def _shopware_activation_fingerprint(campaign, items, *, phase: str) -> str:
 def sync_due_campaign_prices_to_shopware() -> dict[str, int]:
     """Publish campaign specials when their validity starts and clear them after expiry."""
     from emails.models import EmailCampaign, EmailCampaignProduct
-    from emails.services import _end_of_next_month, apply_campaign_special_prices
+    from emails.services import _campaign_price_end, apply_campaign_special_prices
     from products.tasks import microtech_update_prices
 
     now = timezone.now()
@@ -89,7 +90,7 @@ def sync_due_campaign_prices_to_shopware() -> dict[str, int]:
             summary["skipped"] += 1
             continue
 
-        phase = "active" if now <= _end_of_next_month(campaign.send_at) else "expired"
+        phase = "active" if now <= _campaign_price_end(campaign, campaign.send_at) else "expired"
         if phase == "active" and campaign.status != EmailCampaign.Status.READY:
             summary["skipped"] += 1
             continue
@@ -104,9 +105,8 @@ def sync_due_campaign_prices_to_shopware() -> dict[str, int]:
             continue
 
         try:
-            microtech_changes = apply_campaign_special_prices(campaign)
-            if microtech_changes:
-                microtech_update_prices.delay(microtech_changes)
+            apply_campaign_special_prices(campaign)
+            microtech_update_prices.delay(erp_nrs)
             call_command("shopware_sync_products", *erp_nrs, skip_images=True)
         except Exception:
             summary["failed"] += 1
@@ -135,13 +135,14 @@ def sync_due_campaign_prices_to_shopware() -> dict[str, int]:
 
 @shared_task(name="emails.queue_due_campaigns_before_send")
 def queue_due_campaigns_before_send(
-    lead_time_hours: int = 24,
+    lead_time_hours: int = 0,
     window_minutes: int = 60,
 ) -> dict[str, int]:
     from emails.services import EmailCampaignQueueService
 
+    if lead_time_hours:
+        raise ValueError("Vorlauf ist nicht mehr erlaubt; die Queue startet zum Sendedatum.")
     return EmailCampaignQueueService().queue_due_campaigns_before_send(
-        lead_time=timedelta(hours=lead_time_hours),
         window=timedelta(minutes=window_minutes),
     )
 

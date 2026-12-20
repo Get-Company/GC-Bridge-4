@@ -202,8 +202,9 @@ Additional schedules can be managed explicitly in the database.
 
 ### Newsletter-Serienversand
 
-`emails.queue_due_campaigns_before_send` erstellt innerhalb von 24 Stunden vor dem
-Versandtermin gerenderte Queue-Einträge. Der Task läuft alle fünf Minuten auf
+`emails.queue_due_campaigns_before_send` wählt zum Versandtermin alle aktiven
+Newsletter-Empfänger aus und erstellt gerenderte Queue-Einträge, sobald die
+Shopware-Aktionspreise synchronisiert sind. Der Task läuft alle fünf Minuten auf
 `bulk`; verspätete Läufe holen höchstens eine Stunde nach. Vorhandene Einträge
 werden nie automatisch zurückgesetzt. `emails.send_due_campaign_queue` läuft
 minütlich auf dem eigenen `celery-newsletter`-Worker und reserviert höchstens

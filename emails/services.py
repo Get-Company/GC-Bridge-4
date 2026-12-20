@@ -79,7 +79,20 @@ def _end_of_next_month(anchor: datetime) -> datetime:
 
 def _campaign_price_window(campaign: EmailCampaign, item) -> tuple[datetime, datetime]:
     valid_from = campaign.send_at or max(campaign.updated_at, item.updated_at)
-    return valid_from, _end_of_next_month(valid_from)
+    return valid_from, _campaign_price_end(campaign, valid_from)
+
+
+def _campaign_price_end(campaign: EmailCampaign, valid_from: datetime) -> datetime:
+    configured = (campaign.editor_content or {}).get("price_end_at")
+    if not configured:
+        return _end_of_next_month(valid_from)
+    try:
+        valid_until = datetime.fromisoformat(str(configured))
+    except ValueError as exc:
+        raise ValueError("Ungültiges Preisende der E-Mail-Kampagne.") from exc
+    if timezone.is_naive(valid_until) or valid_until < valid_from:
+        raise ValueError("Das Preisende muss mit Zeitzone nach dem Versandtermin liegen.")
+    return valid_until
 
 
 class EmailCampaignPriceSyncService(BaseService):
@@ -317,21 +330,17 @@ class EmailCampaignQueueService(BaseService):
         self,
         *,
         now=None,
-        lead_time: timedelta = timedelta(days=1),
         window: timedelta = timedelta(hours=1),
     ) -> dict[str, int]:
         now = now or timezone.now()
-        # Keep window for task API compatibility. Repeated runs catch campaigns
-        # scheduled less than a day ahead, while get_or_create keeps one entry.
-        starts_at = now + lead_time
+        # The legacy task name is retained for existing Beat schedules. Render
+        # only at the send time; a one-hour grace period covers delayed runs.
         campaigns = (
             EmailCampaign.objects.filter(
                 pk=settings.NEWSLETTER_SERIES_CAMPAIGN_ID,
                 status=EmailCampaign.Status.READY,
-                # A delayed Beat run may catch up for one hour. Older sends
-                # require an operator decision instead of a surprise mailing.
-                send_at__gte=now - timedelta(hours=1),
-                send_at__lte=starts_at,
+                send_at__gte=now - window,
+                send_at__lte=now,
             )
             .order_by("send_at", "pk")
         )
@@ -344,13 +353,37 @@ class EmailCampaignQueueService(BaseService):
         }
 
         for campaign in campaigns:
+            has_specials = campaign.campaign_products.filter(
+                Q(discount_pct__isnull=False) | Q(special_price_override__isnull=False)
+            ).exists()
+            if has_specials and (
+                campaign.shopware_prices_activated_at is None
+                or campaign.shopware_prices_activated_at < campaign.send_at
+            ):
+                logger.warning("Campaign %s waits for its Shopware prices before queueing", campaign.pk)
+                continue
             summary["campaigns"] += 1
+            self.select_active_recipients(campaign)
             summary_for_campaign = self.queue_campaign_recipients(campaign)
             summary["recipients"] += summary_for_campaign["recipients"]
             summary["queued"] += summary_for_campaign["queued"]
             summary["failed"] += summary_for_campaign["failed"]
 
         return summary
+
+    @staticmethod
+    def select_active_recipients(campaign: EmailCampaign) -> int:
+        from newsletter.models import NewsletterRecipient
+
+        return (
+            NewsletterRecipient.objects.filter(
+                is_present_in_shopware=True,
+                status__in=(NewsletterRecipient.Status.DIRECT, NewsletterRecipient.Status.OPT_IN),
+            )
+            .exclude(email="")
+            .exclude(selected_email_campaign=campaign)
+            .update(selected_email_campaign=campaign)
+        )
 
     def queue_campaign_recipients(self, campaign: EmailCampaign) -> dict[str, int]:
         from newsletter.models import NewsletterRecipient

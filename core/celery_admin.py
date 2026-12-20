@@ -156,14 +156,13 @@ CELERY_ADMIN_TASKS: tuple[TaskDefinition, ...] = (
     ),
     TaskDefinition(
         name="emails.queue_due_campaigns_before_send",
-        label="E-Mail-Kampagnen vor Sendedatum rendern",
+        label="E-Mail-Kampagnen zum Sendedatum einreihen",
         description=(
-            "READY-Kampagnen im Zielzeitfenster suchen und pro aktivem Newsletter-Empfaenger "
-            "gerendert in die Warteschlange legen."
+            "Die freigegebene READY-Kampagne ab dem Sendedatum suchen, alle aktiven "
+            "Newsletter-Empfaenger zuordnen und in die Warteschlange legen."
         ),
         fields=(
-            TaskField("lead_time_hours", "Vorlauf Stunden", "int", 24, "24 = ein Tag vor Sendedatum."),
-            TaskField("window_minutes", "Fenster Minuten", "int", 60, "Bei stuendlichem Beat-Lauf 60 verwenden."),
+            TaskField("window_minutes", "Nachholfenster Minuten", "int", 60, "Verspaetete Laeufe hoechstens 60 Minuten nachholen."),
         ),
     ),
     TaskDefinition(

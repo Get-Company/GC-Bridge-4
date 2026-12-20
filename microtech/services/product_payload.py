@@ -50,7 +50,7 @@ class MicrotechProductPayloadService(BaseService):
         has_special_price = special_price not in (None, "")
         price_values = {
             "price": "" if price in (None, "") else price,
-            "rebateQuantity": "" if has_special_price or rebate_quantity in (None, "") else rebate_quantity,
+            "rebateQuantity": None if has_special_price or rebate_quantity in (None, "") else rebate_quantity,
             "rebatePrice": "" if has_special_price or rebate_price in (None, "") else rebate_price,
             "specialPrice": "" if special_price in (None, "") else special_price,
             "specialStartDate": "" if special_start_date in (None, "") else special_start_date,

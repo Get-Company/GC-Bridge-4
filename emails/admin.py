@@ -1000,6 +1000,8 @@ class EmailCampaignAdmin(BaseAdmin):
                 raise ValueError("Das Farbschema ist ungültig.")
             if content.get("certs_image_url") and not valid_media_url(content["certs_image_url"]):
                 raise ValueError("Die Zertifikatsgrafik benötigt eine gültige http- oder https-URL.")
+            if content.get("intro_image_url") and not valid_media_url(content["intro_image_url"]):
+                raise ValueError("Die Intro-Grafik benötigt eine gültige http- oder https-URL.")
             if "headings" in payload:
                 raw_headings = payload["headings"]
                 if not isinstance(raw_headings, list) or len(raw_headings) > 30:

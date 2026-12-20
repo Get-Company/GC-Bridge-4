@@ -30,6 +30,9 @@ DEFAULT_CONTENT = {
     "logo_url": f"{settings.NEWSLETTER_ASSET_BASE_URL}/img/logos/classei_logo.png",
     "theme": "orange",
     "certs_image_url": "",
+    "intro_image_url": "",
+    "intro_signoff": "",
+    "intro_after_text": "",
     "product_texts": {},
     "headings": [],
 }
@@ -73,6 +76,8 @@ def content_for(campaign, override=None):
         content["theme"] = "orange"
     if not valid_media_url(content.get("certs_image_url")):
         content["certs_image_url"] = ""
+    if not valid_media_url(content.get("intro_image_url")):
+        content["intro_image_url"] = ""
     logo_url = str(content.get("logo_url") or "")
     if "classei.de/index.php?option=com_joomgallery" in logo_url:
         content["logo_url"] = DEFAULT_CONTENT["logo_url"]
