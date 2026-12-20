@@ -37,6 +37,12 @@ class ManualCustomerMappingTests(SimpleTestCase):
         service = CustomerUpsertMicrotechService()
         client = MagicMock()
         client.create_contact_person.return_value = {"contactPerson": {"contactNumber": 7}}
+        client.request_customer.side_effect = [
+            {"customer": {"customerNumber": "123", "addresses": [
+                {"addressSubNumber": 4, "contacts": contacts},
+            ]}}
+            for contacts in ([], [{"contactNumber": 7, "isDefault": True}])
+        ]
         with patch.object(service, "_build_contact_person_input", return_value={"firstName": "Max"}), \
              patch.object(service, "_persist_ansprechpartner_identity"):
             service._upsert_contact_person_graphql(

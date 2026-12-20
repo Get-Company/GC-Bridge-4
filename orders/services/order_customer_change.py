@@ -131,9 +131,10 @@ class OrderCustomerChangeService(BaseService):
         last_name = _to_str(payload.get("lastName"))
         customer, _ = Customer.objects.get_or_create(erp_nr=erp_nr)
         customer.name = _to_str(payload.get("name1")) or f"{first_name} {last_name}".strip()
+        if customer.name.casefold() == "firma" and _to_str(payload.get("name2")):
+            customer.name = customer.company = _to_str(payload["name2"])
         customer.email = _to_str(payload.get("email"))
-        customer.erp_id = _to_int(payload.get("erpAddressNumber"))
-        customer.save(update_fields=("name", "email", "erp_id", "updated_at"))
+        customer.save(update_fields=("name", "company", "email", "updated_at"))
 
         default_shipping_nr = _to_int(payload.get("defaultShippingAddressNumber"))
         default_billing_nr = _to_int(payload.get("defaultBillingAddressNumber"))
@@ -141,18 +142,39 @@ class OrderCustomerChangeService(BaseService):
         payload_addresses = [entry for entry in payload.get("addresses") or [] if isinstance(entry, dict)]
         if not payload_addresses:
             payload_addresses = [payload]
+        for number, flag, label in (
+            (default_shipping_nr, "isDefaultShipping", "Lieferanschrift"),
+            (default_billing_nr, "isDefaultBilling", "Rechnungsanschrift"),
+        ):
+            matches = [
+                row for row in payload_addresses
+                if (_to_int(row.get("addressSubNumber")) == number if number is not None else row.get(flag))
+            ]
+            if len(matches) != 1 and (number is not None or len(payload_addresses) != 1):
+                raise ValueError(f"Microtech lieferte keine eindeutige {label} für Kunde {erp_nr}.")
 
         for address_payload in payload_addresses:
             address_sub_number = _to_int(address_payload.get("addressSubNumber"))
-            is_shipping = bool(address_payload.get("isDefaultShipping")) or (
-                address_sub_number is not None and address_sub_number == default_shipping_nr
+            is_shipping = (
+                address_sub_number == default_shipping_nr if default_shipping_nr is not None
+                else bool(address_payload.get("isDefaultShipping")) or len(payload_addresses) == 1
             )
-            is_billing = bool(address_payload.get("isDefaultBilling")) or (
-                address_sub_number is not None and address_sub_number == default_billing_nr
+            is_billing = (
+                address_sub_number == default_billing_nr if default_billing_nr is not None
+                else bool(address_payload.get("isDefaultBilling")) or len(payload_addresses) == 1
             )
             contacts = [entry for entry in address_payload.get("contacts") or [] if isinstance(entry, dict)]
             if not contacts:
                 contacts = [{}]
+            selected = contacts[0]
+            if len(contacts) > 1:
+                defaults = [contact for contact in contacts if contact.get("isDefault")]
+                if len(defaults) == 1:
+                    selected = defaults[0]
+                elif is_shipping or is_billing or len(payload_addresses) == 1:
+                    raise ValueError(
+                        f"Kein eindeutiger Standard-Ansprechpartner für Microtech-Anschrift {address_sub_number}."
+                    )
             for contact_payload in contacts:
                 imported_addresses.append(
                     self._upsert_address(
@@ -171,17 +193,15 @@ class OrderCustomerChangeService(BaseService):
                             "postal_code": _to_str(address_payload.get("zipCode")) or _to_str(payload.get("zipCode")),
                             "city": _to_str(address_payload.get("city")) or _to_str(payload.get("city")),
                             "country_code": _to_str(address_payload.get("country")) or _to_str(payload.get("country")),
-                            "email": _to_str(address_payload.get("email"))
-                            or _to_str(contact_payload.get("email"))
-                            or _to_str(payload.get("email")),
-                            "title": _to_str(contact_payload.get("salutation")) or _to_str(payload.get("salutation")),
-                            "first_name": _to_str(contact_payload.get("firstName")) or first_name,
-                            "last_name": _to_str(contact_payload.get("lastName")) or last_name,
-                            "phone": _to_str(address_payload.get("phone"))
-                            or _to_str(contact_payload.get("phone"))
-                            or _to_str(payload.get("phone")),
-                            "is_shipping": is_shipping,
-                            "is_invoice": is_billing,
+                            # The root fields can describe the first person
+                            # of a different address in the wrapper response.
+                            "email": _to_str(contact_payload.get("email")) or _to_str(address_payload.get("email")),
+                            "title": _to_str(contact_payload.get("salutation") or address_payload.get("salutation")),
+                            "first_name": _to_str(contact_payload.get("firstName") or address_payload.get("firstName")),
+                            "last_name": _to_str(contact_payload.get("lastName") or address_payload.get("lastName")),
+                            "phone": _to_str(contact_payload.get("phone")) or _to_str(address_payload.get("phone")),
+                            "is_shipping": is_shipping and contact_payload is selected,
+                            "is_invoice": is_billing and contact_payload is selected,
                         },
                     )
                 )
@@ -222,6 +242,8 @@ class OrderCustomerChangeService(BaseService):
         address.erp_asp_nr = contact_number
         for name, value in values.items():
             setattr(address, name, value)
+        if address.name1.casefold() == "firma":
+            address.company = address.name2 or address.company
         address.save()
         return address
 

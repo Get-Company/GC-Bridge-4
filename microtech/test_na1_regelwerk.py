@@ -168,7 +168,7 @@ def test_resolve_address_fields_company_and_private():
 
     _company_rule()
     _private_fallback_rule()
-    company_customer = Customer.objects.create(company="ACME GmbH")
+    company_customer = Customer.objects.create(erp_nr="10001", company="ACME GmbH")
 
     company = Address.objects.create(
         customer=company_customer,
@@ -179,7 +179,7 @@ def test_resolve_address_fields_company_and_private():
     )
     assert resolve_address_fields(company) == {"Na1": "Firma"}
 
-    private_customer = Customer.objects.create(company="")
+    private_customer = Customer.objects.create(erp_nr="10002", company="")
     private = Address.objects.create(
         customer=private_customer,
         name1="Max Mustermann",
@@ -399,7 +399,7 @@ def test_address_facade_off_returns_empty_no_engine(monkeypatch):
 
     _set_address_mode(MicrotechSettings.EngineMode.OFF)
 
-    def _boom(a):
+    def _boom(a, *, audit_mode):
         raise AssertionError("engine must not run in off mode")
 
     monkeypatch.setattr(address_resolver, "resolve_address_fields", _boom)
@@ -412,7 +412,7 @@ def test_address_facade_shadow_logs_and_returns_empty(monkeypatch):
     from microtech.rule_engine import dispatch, address_resolver
 
     _set_address_mode(MicrotechSettings.EngineMode.SHADOW)
-    monkeypatch.setattr(address_resolver, "resolve_address_fields", lambda a: {"name1": "Firma", "name3": "D"})
+    monkeypatch.setattr(address_resolver, "resolve_address_fields", lambda a, *, audit_mode: {"name1": "Firma", "name3": "D"})
     result = dispatch.resolve_postal_address_with_mode(_FakeAddr(), code_values={"name1": "Herr", "name3": ""})
     assert result == {}  # shadow keeps code
     run = RuleEngineShadowRun.objects.filter(task_name=address_resolver.ADDRESS_WRITE_TASK).latest("created_at")
@@ -424,7 +424,7 @@ def test_address_facade_live_returns_engine_dict(monkeypatch):
     from microtech.rule_engine import dispatch, address_resolver
 
     _set_address_mode(MicrotechSettings.EngineMode.LIVE)
-    monkeypatch.setattr(address_resolver, "resolve_address_fields", lambda a: {"name1": "Firma", "name3": "D"})
+    monkeypatch.setattr(address_resolver, "resolve_address_fields", lambda a, *, audit_mode: {"name1": "Firma", "name3": "D"})
     assert dispatch.resolve_postal_address_with_mode(_FakeAddr(), code_values={}) == {"name1": "Firma", "name3": "D"}
     assert RuleEngineShadowRun.objects.filter(task_name=address_resolver.ADDRESS_WRITE_TASK).count() == 0
 
@@ -435,7 +435,7 @@ def test_address_facade_engine_error_returns_empty(monkeypatch):
 
     _set_address_mode(MicrotechSettings.EngineMode.LIVE)
 
-    def _boom(a):
+    def _boom(a, *, audit_mode):
         raise RuntimeError("engine down")
 
     monkeypatch.setattr(address_resolver, "resolve_address_fields", _boom)
@@ -512,15 +512,17 @@ def test_meta_view_includes_address_fields_with_context_root(admin_client):
     }
 
 
-def test_dataset_fields_grouped_endpoint(admin_client):
+def test_dataset_fields_grouped_endpoint(admin_client, monkeypatch):
     import json
     from django.urls import reverse
     from microtech.models import MicrotechDatasetCatalog, MicrotechDatasetField
 
     cat = MicrotechDatasetCatalog.objects.create(
         code="adressen", name="Adressen", source_identifier="Adressen - Adressen", priority=10)
-    MicrotechDatasetField.objects.create(dataset=cat, field_name="UStKat", label="Steuerkategorie", priority=1)
-    MicrotechDatasetField.objects.create(dataset=cat, field_name="Na3", label="Name 3", priority=2)
+    MicrotechDatasetField.objects.create(dataset=cat, field_name="UStKat", field_type="Integer", label="Steuerkategorie", priority=1)
+    MicrotechDatasetField.objects.create(dataset=cat, field_name="Na3", field_type="WideString", label="Name 3", priority=2)
+    # Test the configured labels independently of a workstation's optional FELD_25.LST.
+    monkeypatch.setattr("microtech.admin.microtech_list_labels", lambda: {})
 
     url = reverse("admin:microtech_orderrule_dataset_fields_grouped")
     data = json.loads(admin_client.get(url).content)

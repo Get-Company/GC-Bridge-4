@@ -297,6 +297,9 @@ class OrderUpsertMicrotechService(BaseService):
             vorgang = job.get("vorgang") or {}
             beleg_nr = str(vorgang.get("belegNr") or "").strip()
             if beleg_nr:
+                self._assert_vorgang_customer(
+                    order.customer.erp_nr if order.customer else None, vorgang.get("erpAddressNumber"),
+                )
                 self._persist_erp_order_id(order=order, erp_order_id=beleg_nr)
                 self._persist_erp_vorgang_id(
                     order=order,
@@ -330,6 +333,7 @@ class OrderUpsertMicrotechService(BaseService):
         )
         if record is None:
             return None
+        OrderUpsertMicrotechService._assert_vorgang_customer(customer_erp_nr, record.get("AdrNr"))
         return str(record["BelegNr"]).strip(), str(record.get("Bez") or "").strip()
 
     @staticmethod
@@ -375,6 +379,14 @@ class OrderUpsertMicrotechService(BaseService):
             return next(iter(by_beleg_nr.values()))
         return None
 
+    @staticmethod
+    def _assert_vorgang_customer(expected: object, actual: object) -> None:
+        """Do not write a verified contact snapshot into someone else's order."""
+        expected = str(expected or "").strip()
+        actual = str(actual or "").strip()
+        if expected and actual and expected.lstrip("0") != actual.lstrip("0"):
+            raise ValueError(f"Der Vorgang gehört zum Kunden {actual} statt {expected}. Bitte die Zuordnung prüfen.")
+
     def _upsert_order_graphql(self, *, order: Order, client: MicrotechGraphQLClientService) -> OrderUpsertResult:
         from orders.services.order_price import OrderPriceService
 
@@ -391,7 +403,7 @@ class OrderUpsertMicrotechService(BaseService):
                 remote_vorgangsart_id=remote_vorgangsart_id,
             )
         pricing.ensure_snapshot(order)
-        self._ensure_customer_synced(
+        verified_customer = self._ensure_customer_synced(
             order,
             na1_mode=resolved_rule.na1_mode,
             na1_static_value=resolved_rule.na1_static_value,
@@ -407,6 +419,7 @@ class OrderUpsertMicrotechService(BaseService):
             order_type_number=order_type_number,
             customer_number=order.customer.erp_nr,
             resolved_rule=resolved_rule,
+            contact_fields=self._vorgang_contact_fields(verified_customer),
         )
 
         expected_prices = pricing.expected_export(order, positions)
@@ -434,6 +447,41 @@ class OrderUpsertMicrotechService(BaseService):
             rule_debug=rule_debug,
         )
 
+    @staticmethod
+    def _vorgang_contact_fields(customer: dict[str, Any] | None) -> dict[str, str]:
+        """Copy the selected people into the Vorgang's independent contact fields.
+
+        COM Append/Edit may retain an older person even if StdKz is correct.
+        The Vorgang has no AspNr link. Empty optional values must replace the
+        previous person's phone, email, etc. on both create and update.
+        """
+        from customer.services.customer_upsert_microtech import _to_int
+
+        fields = {}
+        if not customer:
+            return fields
+        for prefix, key in (("ReAsp", "defaultBillingAddressNumber"), ("LiAsp", "defaultShippingAddressNumber")):
+            sub = _to_int(customer.get(key))
+            if sub is None:
+                continue
+            contacts = [
+                contact for postal in customer.get("addresses") or []
+                if isinstance(postal, dict) and _to_int(postal.get("addressSubNumber")) == sub
+                for contact in postal.get("contacts") or []
+                if isinstance(contact, dict) and contact.get("isDefault")
+            ]
+            if len(contacts) > 1:
+                raise ValueError(f"Mehrere Standard-Ansprechpartner an Microtech-Anschrift {sub}.")
+            if not contacts or not CustomerUpsertMicrotechService.has_contact_name(contacts[0]):
+                continue
+            selected = contacts[0]
+            for suffix, source in (
+                ("Anr", "salutation"), ("VNa", "firstName"), ("NNa", "lastName"),
+                ("Ansp", "displayName"), ("Abt", "department"), ("Tel1", "phone"), ("EMail1", "email"),
+            ):
+                fields[prefix + suffix] = str(selected.get(source) or "").strip()
+        return fields
+
     def _build_graphql_order_inputs(
         self,
         *,
@@ -442,6 +490,7 @@ class OrderUpsertMicrotechService(BaseService):
         order_type_number: int,
         customer_number: str,
         resolved_rule: ResolvedOrderRule,
+        contact_fields: dict[str, str] | None = None,
     ) -> tuple[dict, dict]:
         """Build update/create inputs through the editable Vorgang mapping."""
         code_input = {
@@ -455,6 +504,8 @@ class OrderUpsertMicrotechService(BaseService):
 
         mapped_input = resolve_order_mapping_fields(order=order, code_values=code_input)
         mapped_input = mapped_input or code_input
+        if contact_fields:
+            self._assert_vorgang_customer(customer_number, mapped_input.get("customerNumber"))
         if getattr(order, "shopware_price_snapshot", None) and mapped_input.get("currency") != code_input["currency"]:
             raise ValueError("Regel-Mapping verändert die Währung der Shopware-Bestellung.")
         update_input = {
@@ -477,6 +528,11 @@ class OrderUpsertMicrotechService(BaseService):
             if action.action_type == MicrotechOrderRuleAction.ActionType.SET_FIELD
             and self._is_vorgang_dataset_action(action)
         ]
+        configured_fields = {item["name"].strip().casefold() for item in dataset_fields}
+        dataset_fields.extend(
+            {"name": name, "value": value}
+            for name, value in (contact_fields or {}).items() if name.casefold() not in configured_fields
+        )
         if dataset_fields:
             update_input["datasetFields"] = dataset_fields
             create_input["datasetFields"] = dataset_fields
@@ -768,7 +824,7 @@ class OrderUpsertMicrotechService(BaseService):
         na1_static_value: str = "",
         customer_input_overrides: dict[str, str] | None = None,
         erp: Any | None = None,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         customer = order.customer
         if not customer:
             raise ValueError("Order has no customer assigned.")
@@ -800,6 +856,7 @@ class OrderUpsertMicrotechService(BaseService):
 
         if not customer.erp_nr:
             raise ValueError("Customer ERP number could not be determined after upsert.")
+        return upsert_result.verified_customer
 
     @staticmethod
     def _customer_input_overrides_from_rule(resolved_rule: ResolvedOrderRule) -> dict[str, str]:

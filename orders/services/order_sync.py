@@ -9,6 +9,7 @@ from loguru import logger
 
 from core.services import BaseService
 from customer.models import Address, Customer
+from customer.services.webshop_mapping import CustomerWebshopMappingService
 from orders.models import Order, OrderDetail
 from products.models import Product
 from shopware.models import ShopwareSettings
@@ -286,9 +287,8 @@ class OrderSyncService(BaseService):
         if not customer_id:
             customer_id = _to_str(customer_payload.get("id"))
 
-        customer_number = _to_str(order_customer.get("customerNumber"))
-        if not customer_number:
-            customer_number = _to_str(customer_payload.get("customerNumber"))
+        # An order keeps the customer number from checkout, even after a merge.
+        customer_number = _to_str(customer_payload.get("customerNumber")) or _to_str(order_customer.get("customerNumber"))
         if not customer_number and customer_id:
             customer_number = f"sw6-{customer_id[:12]}"
         if not customer_number:
@@ -302,8 +302,9 @@ class OrderSyncService(BaseService):
 
         nested_customer = customer_payload or _normalize_entity(order_customer.get("customer") or {})
         vat_ids = nested_customer.get("vatIds") or []
-        if "company" in nested_customer:
-            customer.company = _to_str(nested_customer.get("company"))
+        company = _to_str(nested_customer.get("company"))
+        if company and company.casefold() != "firma":
+            customer.company = company
         customer.name = _to_str(nested_customer.get("firstName") or order_customer.get("firstName") or customer.name)
         customer.email = _to_str(order_customer.get("email") or nested_customer.get("email")) or customer.email
         customer.api_id = customer_id or customer.api_id
@@ -325,6 +326,7 @@ class OrderSyncService(BaseService):
             fallback_email=customer.email,
             is_invoice=True,
             is_shipping=False,
+            order_snapshot=True,
         ) if billing_data else None)
 
         deliveries = _normalize_entity(order_data.get("deliveries") or [])
@@ -339,6 +341,7 @@ class OrderSyncService(BaseService):
             fallback_email=customer.email,
             is_invoice=False,
             is_shipping=True,
+            order_snapshot=True,
         ) if shipping_data else None)
 
         (
@@ -510,7 +513,8 @@ class OrderSyncService(BaseService):
 
         def signature(data: dict[str, Any]) -> tuple[str, ...]:
             return tuple(
-                _to_str(data.get(field)).casefold()
+                "" if field == "company" and _to_str(data.get(field)).casefold() == "firma"
+                else _to_str(data.get(field)).casefold()
                 for field in ("street", "zipcode", "city", "company", "firstName", "lastName")
             )
 
@@ -543,6 +547,7 @@ class OrderSyncService(BaseService):
         fallback_email: str,
         is_invoice: bool,
         is_shipping: bool,
+        order_snapshot: bool = False,
     ) -> Address:
         address_data = _normalize_entity(address_data)
         api_id = _to_str(address_data.get("id"))
@@ -555,7 +560,9 @@ class OrderSyncService(BaseService):
         if not address:
             address = Address(customer=customer)
 
-        if api_id and address.api_id != api_id:
+        # The order-address UUID is not the UUID of the customer's saved
+        # address. Keep the latter so a subsequent merge can find its mapping.
+        if api_id and address.api_id != api_id and not (order_snapshot and address.api_id):
             address.api_id = api_id
 
         if getattr(address, "pk", None) and address.erp_ans_nr is not None:
@@ -572,8 +579,16 @@ class OrderSyncService(BaseService):
         full_name = f"{_to_str(address_data.get('firstName'))} {_to_str(address_data.get('lastName'))}".strip()
 
         address.erp_nr = _to_int(customer.erp_nr) or None
-        address.company = _to_str(address_data.get("company"))
-        address.name1 = _to_str(address_data.get("company")) or _to_str(salutation.get("displayName"))
+        company = _to_str(address_data.get("company"))
+        if not company or company.casefold() == "firma":
+            # A merged Microtech address may still store the company in Na2
+            # with only the literal "Firma" in Na1.
+            known_company = CustomerWebshopMappingService.company_name(address=address)
+            if not known_company and company:
+                known_company = _to_str(customer.company)
+            company = known_company if known_company.casefold() != "firma" else ""
+        address.company = company
+        address.name1 = company or _to_str(salutation.get("displayName"))
         address.name2 = full_name
         address.name3 = ""
         address.department = _to_str(address_data.get("department"))
@@ -604,20 +619,28 @@ class OrderSyncService(BaseService):
 
         candidates = Address.objects.filter(
             customer=customer,
-            erp_ans_nr__isnull=True,
             street=street,
             postal_code=postal_code,
             city=city,
         )
         if first_name or last_name:
-            match = candidates.filter(first_name=first_name, last_name=last_name).order_by("-updated_at").first()
-            if match:
-                return match
-        if email:
-            match = candidates.filter(email=email).order_by("-updated_at").first()
-            if match:
-                return match
-        return None
+            # A shared mailbox does not identify a different named person.
+            candidates = candidates.filter(first_name__iexact=first_name, last_name__iexact=last_name)
+        elif email:
+            candidates = candidates.filter(email__iexact=email)
+        else:
+            return None
+        matches = list(candidates)
+        if len(matches) > 1 and email:
+            by_email = [item for item in matches if item.email.casefold() == email.casefold()]
+            if by_email:
+                matches = by_email
+        if len(matches) > 1:
+            selected = [item for item in matches if item.is_shipping or item.is_invoice]
+            if len(selected) == 1:
+                return selected[0]
+            raise ValueError("Mehrere Adressen passen zum Ansprechpartner. Bitte die Zuordnung im Kunden-Merge prüfen.")
+        return matches[0] if matches else None
 
     def _replace_order_details(
         self,

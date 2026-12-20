@@ -11,6 +11,7 @@ from core.services.base import BaseService
 from customer.models import Address, Customer
 from customer.services.customer_upsert_microtech import CustomerUpsertMicrotechService
 from customer.services.customer_merge import (
+    CustomerIdUpdateService,
     CustomerMergeSearchService,
     CustomerSyncDirectionService,
     _to_str,
@@ -55,19 +56,13 @@ class CustomerMappingService(BaseService):
     @staticmethod
     def _shopware_customer(shopware_id: str) -> dict:
         from orders.services.order_sync import _normalize_entity
-        from shopware.services import CustomerService
-
-        response = CustomerService().get_by_id(shopware_id)
-        data = (response or {}).get("data") or []
-        if not data:
-            raise ValueError("Das Shopware-Konto wurde nicht gefunden.")
-        raw = _normalize_entity(data[0])
-        if _to_str(raw.get("id")).lower() != shopware_id.lower():
-            raise ValueError("Das geladene Shopware-Konto stimmt nicht mit der Auswahl überein.")
-        return raw
+        ids = CustomerIdUpdateService()
+        verified = ids._verified_shopware_customer(ids._shopware_uuid(shopware_id, "Kunden-ID"))
+        verified["addresses"] = list(ids._shopware_address_index(verified).values())
+        return _normalize_entity(verified)
 
     def link_customer(self, *, shopware_id: str, erp_nr: str, job_id: int, user_id: int) -> dict:
-        shopware_id = _to_str(shopware_id).lower()
+        shopware_id = CustomerIdUpdateService._shopware_uuid(shopware_id, "Kunden-ID")
         erp_nr = _to_str(erp_nr)
         if not shopware_id or not erp_nr:
             raise ValueError("Bitte ein Shopware- und ein microtech-Konto auswählen.")
@@ -75,8 +70,7 @@ class CustomerMappingService(BaseService):
         shopware = self._shopware_customer(shopware_id)
         with transaction.atomic():
             customer = Customer.objects.select_for_update().filter(erp_nr=erp_nr).first()
-            if Customer.objects.filter(api_id__iexact=shopware_id).exclude(erp_nr=erp_nr).exists():
-                raise ValueError("Das Shopware-Konto ist bereits einer anderen AdrNr zugeordnet.")
+            CustomerIdUpdateService._check_customer_link(customer.pk if customer else None, shopware_id)
             if customer and customer.api_id and customer.api_id.lower() != shopware_id:
                 raise ValueError("Diese AdrNr ist bereits einem anderen Shopware-Konto zugeordnet.")
             if not customer:
@@ -98,7 +92,7 @@ class CustomerMappingService(BaseService):
         self, *, customer_id: int, shopware_address_id: str, ans_nr: int,
         job_id: int, user_id: int,
     ) -> dict:
-        shopware_address_id = _to_str(shopware_address_id).lower()
+        shopware_address_id = CustomerIdUpdateService._shopware_uuid(shopware_address_id, "Adress-ID")
         customer = Customer.objects.filter(pk=customer_id).first()
         if not customer or not customer.api_id:
             raise ValueError("Bitte zuerst die Kundenkonten zuordnen.")

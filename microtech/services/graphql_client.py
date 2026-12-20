@@ -11,6 +11,7 @@ from django.conf import settings
 from loguru import logger
 
 from core.services import BaseService
+from microtech.rule_comparisons import to_bool
 
 
 class GraphQLMicrotechError(RuntimeError):
@@ -50,6 +51,18 @@ class MicrotechGraphQLClientService(BaseService):
 
     TERMINAL_SUCCESS = {"DONE", "SUCCEEDED", "SUCCESS"}
     TERMINAL_FAILED = {"FAILED", "ERROR", "CANCELLED"}
+
+    # Polling must return the same company and contact fields as a webhook.
+    # The order workflow uses this inventory before creating another contact.
+    CONTACT_PERSON_FIELDS = (
+        "addressNumber addressSubNumber contactNumber isDefault salutation "
+        "firstName lastName displayName department email phone"
+    )
+    POSTAL_ADDRESS_FIELDS = (
+        "addressNumber addressSubNumber isDefaultShipping isDefaultBilling "
+        "name1 name2 name3 street zipCode city email phone department country "
+        "contacts { " + CONTACT_PERSON_FIELDS + " }"
+    )
 
     def __init__(
         self,
@@ -990,14 +1003,10 @@ class MicrotechGraphQLClientService(BaseService):
             query PostalAddressJob($jobId: ID!) {
               customerJob(jobId: $jobId) {
                 jobId status message deleted errorMessage
-                postalAddress {
-                  addressNumber addressSubNumber isDefaultShipping isDefaultBilling
-                  name1 street zipCode city email phone country
-                  contacts { contactNumber firstName lastName email phone }
-                }
+                postalAddress { %s }
               }
             }
-            """,
+            """ % self.POSTAL_ADDRESS_FIELDS,
             {"jobId": job_id},
         )
         return data.get("customerJob") or {}
@@ -1009,13 +1018,10 @@ class MicrotechGraphQLClientService(BaseService):
             query ContactPersonJob($jobId: ID!) {
               customerJob(jobId: $jobId) {
                 jobId status message deleted errorMessage
-                contactPerson {
-                  addressNumber addressSubNumber contactNumber isDefault salutation
-                  firstName lastName displayName department email phone
-                }
+                contactPerson { %s }
               }
             }
-            """,
+            """ % self.CONTACT_PERSON_FIELDS,
             {"jobId": job_id},
         )
         return data.get("customerJob") or {}
@@ -1062,27 +1068,13 @@ class MicrotechGraphQLClientService(BaseService):
                   customerNumber erpAddressNumber salutation firstName lastName
                   name1 name2 name3 street zipCode city email phone department country
                   defaultShippingAddressNumber defaultBillingAddressNumber source
-                  addresses {
-                    addressNumber addressSubNumber isDefaultShipping isDefaultBilling
-                    name1 name2 name3 street zipCode city email phone department country
-                    contacts {
-                      addressNumber addressSubNumber contactNumber isDefault salutation
-                      firstName lastName displayName department email phone
-                    }
-                  }
+                  addresses { %(address)s }
                 }
-                postalAddress {
-                  addressNumber addressSubNumber isDefaultShipping isDefaultBilling
-                  name1 street zipCode city email phone country
-                  contacts { contactNumber firstName lastName email phone }
-                }
-                contactPerson {
-                  addressNumber addressSubNumber contactNumber isDefault salutation
-                  firstName lastName displayName department email phone
-                }
+                postalAddress { %(address)s }
+                contactPerson { %(contact)s }
               }
             }
-            """,
+            """ % {"address": self.POSTAL_ADDRESS_FIELDS, "contact": self.CONTACT_PERSON_FIELDS},
             {"jobId": job_id},
             timeout=float(getattr(settings, "MICROTECH_GRAPHQL_CUSTOMER_RESULT_TIMEOUT", 120.0)),
         )
@@ -1099,18 +1091,11 @@ class MicrotechGraphQLClientService(BaseService):
                   customerNumber erpAddressNumber salutation firstName lastName
                   name1 name2 name3 street zipCode city email phone department country
                   defaultShippingAddressNumber defaultBillingAddressNumber source
-                  addresses {
-                    addressNumber addressSubNumber isDefaultShipping isDefaultBilling
-                    name1 name2 name3 street zipCode city email phone department country
-                    contacts {
-                      addressNumber addressSubNumber contactNumber isDefault salutation
-                      firstName lastName displayName department email phone
-                    }
-                  }
+                  addresses { %s }
                 }
               }
             }
-            """,
+            """ % self.POSTAL_ADDRESS_FIELDS,
             {"jobId": job_id},
             timeout=float(getattr(settings, "MICROTECH_GRAPHQL_CUSTOMER_RESULT_TIMEOUT", 120.0)),
         )
@@ -1176,6 +1161,18 @@ class MicrotechGraphQLClientService(BaseService):
             interval = min(interval * 1.5, max_interval)
 
     def _mutation_with_job(self, query: str, field: str, variables: dict[str, Any]) -> dict[str, Any]:
+        # Live rule templates render text. GraphQL Boolean requires a JSON
+        # boolean, and bool("false") would accidentally set a second default.
+        if field in {"createContactPerson", "updateContactPerson", "createPostalAddress", "updatePostalAddress"}:
+            input_data = dict(variables["input"])
+            for flag in ("isDefault", "isDefaultShipping", "isDefaultBilling"):
+                if input_data.get(flag) is None:
+                    continue
+                value = to_bool(input_data[flag])
+                if value is None:
+                    raise ValueError(f"{field}.{flag} muss einen gültigen Wahrheitswert enthalten.")
+                input_data[flag] = value
+            variables = {**variables, "input": input_data}
         data = self.execute(query, variables)
         return self._accepted(data, field)
 

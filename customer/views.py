@@ -161,6 +161,107 @@ def customer_mapping_api(request):
         return JsonResponse({"error": "Die Zuordnung oder Übertragung konnte nicht bestätigt werden. Bitte Daten neu laden und prüfen."}, status=503)
 
 
+def customer_merge_ai_view(request):
+    """Separate API-backed workspace; the existing merge screen stays available."""
+    if not (
+        request.user.has_perm("customer.view_customer")
+        or request.user.has_perm("customer.change_customer")
+    ):
+        raise PermissionDenied
+    context = {
+        **admin.site.each_context(request),
+        "title": "Kundenmerge KI",
+        "customer_merge_ai": True,
+    }
+    return TemplateResponse(request, "admin/customer_merge_ai.html", context)
+
+
+def customer_merge_ai_api(request):
+    """Create user-owned analysis/review jobs; never accept client-side plans."""
+    from django.urls import reverse
+    from customer.services.merge_ai import CustomerMergeAIService
+
+    if not request.user.has_perm("customer.change_customer"):
+        return JsonResponse({"error": "Keine Berechtigung zur Kundenbearbeitung."}, status=403)
+    if request.method not in {"GET", "POST"}:
+        return JsonResponse({"error": "GET oder POST erforderlich."}, status=405)
+    try:
+        service = CustomerMergeAIService()
+        if request.method == "GET":
+            if request.GET.get("merge_search_id"):
+                return JsonResponse(service.confirmed_merge(owner=request.user.pk, search_id=request.GET["merge_search_id"]))
+            if request.GET.get("run_id"):
+                return JsonResponse(service.public(service.get(request.GET["run_id"], request.user.pk)))
+            providers = service.providers()
+            return JsonResponse({
+                "providers": [{"id": p.pk, "name": p.name, "model": p.model_name} for p in providers],
+                "provider_admin_url": reverse("admin:ai_aiproviderconfig_changelist")
+                    if request.user.has_perm("ai.change_aiproviderconfig") else "",
+                "can_apply": request.user.has_perm("customer.change_address"),
+                "can_merge": request.user.has_perm("customer.delete_customer"),
+                "can_create_merge_target": request.user.has_perms(["customer.add_customer", "customer.add_address"]),
+                "can_consolidate_addresses": request.user.has_perms(["customer.change_address", "customer.delete_address"]),
+                "can_change_order": request.user.has_perm("orders.change_order"),
+            })
+        if len(request.body) > 16_384:
+            raise ValueError("Die Anfrage ist zu groß.")
+        body = json.loads(request.body)
+        if not isinstance(body, dict):
+            raise ValueError("Ein JSON-Objekt ist erforderlich.")
+        action = body.get("action")
+        if action == "analyze":
+            result = service.start(
+                owner=request.user.pk, numbers=body.get("numbers"), provider_id=body.get("provider_id"),
+                mapping_only=body.get("mapping_only", False), search_id=body.get("search_id", ""), separate_accounts=body.get("separate_accounts", False), previous_id=body.get("previous_id", ""), objection=body.get("objection", ""),
+            )
+        elif action == "merge":
+            if not request.user.has_perm("customer.delete_customer"):
+                return JsonResponse({"error": "Keine Berechtigung zum Kundenmerge."}, status=403)
+            result = service.confirm_merge(owner=request.user.pk, search_id=body.get("search_id"),
+                source_ref=body.get("source_ref"), target_ref=body.get("target_ref"),
+                allow_create_target=request.user.has_perms(["customer.add_customer", "customer.add_address"]))
+        elif action == "merge_status":
+            if not request.user.has_perm("customer.delete_customer"):
+                return JsonResponse({"error": "Keine Berechtigung zur Merge-Statusprüfung."}, status=403)
+            result = service.recover_merge(owner=request.user.pk, run_id=body.get("run_id"))
+        elif action == "address_merge_status":
+            if not request.user.has_perms(["customer.change_address", "customer.delete_address"]):
+                return JsonResponse({"error": "Keine Berechtigung zur Adresszusammenlegung."}, status=403)
+            result = service.recover_addresses(owner=request.user.pk, run_id=body.get("run_id"))
+        elif action in {"preview", "execute"}:
+            state = service.get(body.get("run_id"), request.user.pk)
+            index = body.get("index")
+            if type(index) is not int or not 0 <= index < len(state.get("proposals", [])):
+                raise ValueError("Ungültiger Vorschlag.")
+            kinds = {op.get("kind") for op in state["proposals"][index]["operations"]}
+            required = ["customer.change_customer"]
+            if "merge_shopware" in kinds:
+                required.append("customer.delete_customer")
+            if kinds - {"merge_shopware", "link_customer"}:
+                required.append("customer.change_address")
+            if "import_shopware_address" in kinds:
+                required.extend(["customer.add_address", "customer.add_customer"])
+            if "consolidate_addresses" in kinds:
+                from customer.services.address_consolidation import AddressConsolidationService
+                required.append("customer.delete_address")
+                operation = state["proposals"][index]["operations"][0]
+                if AddressConsolidationService.preview(state["snapshot"], operation["target"])["order_count"]:
+                    required.append("orders.change_order")
+            if not request.user.has_perms(required):
+                return JsonResponse({"error": "Keine Berechtigung für diese Änderungen."}, status=403)
+            result = service.phase(owner=request.user.pk, run_id=state["id"], index=index,
+                                   execute=action == "execute", token=body.get("preview_token", ""))
+        else:
+            raise ValueError("Unbekannte Aktion.")
+        return JsonResponse(result, status=202)
+    except (ValueError, TypeError) as exc:
+        # Validation messages are locally authored. JSON parsing errors need no raw body.
+        message = str(exc) if type(exc) is ValueError else "Die Anfrage ist ungültig."
+        return JsonResponse({"error": message}, status=400)
+    except Exception:
+        return JsonResponse({"error": "Der KI-Auftrag konnte nicht verarbeitet werden. Bitte Warteschlange und Provider prüfen."}, status=503)
+
+
 def customer_merge_resolve_api(request):
     """Phase 1: resolve matching ERP numbers and queue Microtech searches."""
     criteria = {
@@ -237,6 +338,15 @@ def customer_merge_resolve_api(request):
                 "microtech_search_started": bool(microtech_jobs),
             },
         }
+        if request.GET.get("ai_search") == "1":
+            if not (request.user.has_perm("customer.view_customer") or request.user.has_perm("customer.change_customer")):
+                return JsonResponse({"error": "Keine Berechtigung zur Kundensuche."}, status=403)
+            from customer.services.merge_ai import CustomerMergeAIService
+            try:
+                payload["ai_search"] = CustomerMergeAIService().begin_search(
+                    owner=request.user.pk, numbers=erp_nrs, microtech_jobs=microtech_jobs)
+            except ValueError as exc:
+                return JsonResponse({"error": str(exc)}, status=400)
         return JsonResponse(payload)
 
     # Compatibility for callers of the former free-text endpoint.
@@ -403,11 +513,46 @@ def customer_merge_search_api(request):
     return JsonResponse({"results": results})
 
 
+def _confirmed_contact_change(request, body, *, role=""):
+    from django.contrib.admin.models import CHANGE, LogEntry
+    from customer.models import Address
+
+    if not request.user.has_perm("customer.change_address"):
+        raise PermissionDenied
+    address_id = body.get("django_address_id" if role else "address_id")
+    if type(address_id) is not int or address_id < 1:
+        raise ValueError("Adresse fehlt.")
+    confirmation = body.get("confirmation")
+    if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True:
+        raise ValueError("Bitte die Zuordnung bestätigen.")
+    if role and confirmation.get("erp_nr") != body.get("erp_nr"):
+        raise ValueError("Die Anschrift gehört nicht zu diesem Kunden.")
+    with transaction.atomic():
+        result = CustomerIdUpdateService().confirm_microtech_assignment(
+            address_id=address_id, ans_nr=body.get("ans_nr"), asp_nr=body.get("asp_nr"),
+            confirmation=confirmation, role=role,
+        )
+        LogEntry.objects.log_actions(
+            user_id=request.user.pk, queryset=Address.objects.filter(pk=address_id), action_flag=CHANGE,
+            change_message=json.dumps({
+                "microtech_mapping": {
+                    "before": result["old_mapping"],
+                    "after": {"ans_nr": result["ans_nr"], "asp_nr": result["asp_nr"]},
+                },
+                "previous_defaults": result["previous_defaults"], "role": role,
+            }, ensure_ascii=False),
+        )
+    result["order_address_backfill"] = _backfill_orders_after_mapping(address_id)
+    return result
+
+
 def customer_update_ids_api(request):
     if request.method != "POST":
         return JsonResponse({"error": "POST erforderlich."}, status=405)
     try:
         body = json.loads(request.body)
+        if not isinstance(body, dict) or not isinstance(body.get("value", ""), str):
+            raise ValueError("Ungültige Eingabe.")
         action = body.get("action", "")
         customer_id = body.get("customer_id")
         address_id = body.get("address_id")
@@ -428,48 +573,29 @@ def customer_update_ids_api(request):
             if not shopware_id:
                 return JsonResponse({"error": "shopware_id erforderlich."}, status=400)
             result = service.update_shopware_customer_number(shopware_id, value)
-        elif action == "update_shopware_id":
-            if not customer_id:
-                return JsonResponse({"error": "customer_id erforderlich."}, status=400)
-            result = service.update_shopware_id(int(customer_id), value)
-        elif action == "update_shopware_address_id":
-            if not address_id:
-                return JsonResponse({"error": "address_id erforderlich."}, status=400)
-            result = service.update_shopware_address_id(int(address_id), value)
-            if value:
-                result["order_address_backfill"] = _backfill_orders_after_mapping(int(address_id))
+        elif action in ("update_shopware_id", "update_shopware_address_id"):
+            is_address = action == "update_shopware_address_id"
+            if not request.user.has_perm("customer.change_address" if is_address else "customer.change_customer"):
+                raise PermissionDenied
+            target = address_id if is_address else customer_id
+            other_key = "customer_id" if is_address else "address_id"
+            # Only an explicitly submitted empty value may unlink a record.
+            if "value" not in body or other_key in body or type(target) is not int or target < 1:
+                raise ValueError("Bitte genau einen Datensatz und die zugehörige SW6-ID angeben.")
+            update = service.update_shopware_address_id if is_address else service.update_shopware_id
+            result = update(target, value)
+            if is_address and value:
+                result["order_address_backfill"] = _backfill_orders_after_mapping(target)
         elif action == "update_microtech_address_mapping":
-            if not address_id:
-                return JsonResponse({"error": "address_id erforderlich."}, status=400)
-            ans_nr = body.get("ans_nr")
-            asp_nr = body.get("asp_nr")
-            if ans_nr in (None, ""):
-                return JsonResponse({"error": "AnsNr erforderlich."}, status=400)
-            with transaction.atomic():
-                result = service.update_microtech_address_mapping(
-                    int(address_id),
-                    int(ans_nr),
-                    None if asp_nr in (None, "") else int(asp_nr),
-                )
-                from django.contrib.admin.models import CHANGE, LogEntry
-                from customer.models import Address
-
-                LogEntry.objects.log_actions(
-                    user_id=request.user.pk,
-                    queryset=Address.objects.filter(pk=int(address_id)),
-                    action_flag=CHANGE,
-                    change_message=json.dumps({
-                        "microtech_mapping": {
-                            "before": result["old_mapping"],
-                            "after": {"ans_nr": result["ans_nr"], "asp_nr": result["asp_nr"]},
-                        },
-                    }, ensure_ascii=False),
-                )
-            result["order_address_backfill"] = _backfill_orders_after_mapping(int(address_id))
+            result = _confirmed_contact_change(request, body)
         else:
             return JsonResponse({"error": f"Unbekannte Aktion: {action}"}, status=400)
 
         return JsonResponse({"success": True, **result})
+    except PermissionDenied:
+        return JsonResponse({"error": "Keine Berechtigung für diese Änderung."}, status=403)
+    except GraphQLMicrotechError as exc:
+        return JsonResponse({"error": f"microtech hat die Änderung abgelehnt: {exc}"}, status=409)
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     except Exception as exc:
@@ -521,25 +647,28 @@ def customer_delete_addresses_api(request):
     """Delete explicitly selected addresses from GC-Bridge only."""
     if request.method != "POST":
         return JsonResponse({"error": "POST erforderlich."}, status=405)
+    if not request.user.has_perm("customer.delete_address"):
+        return JsonResponse({"error": "Keine Berechtigung zum Löschen von Adressen."}, status=403)
     try:
         body = json.loads(request.body)
-        address_ids = body.get("address_ids", [])
-        logger.info("Delete-Django-addresses request: address_ids={}", address_ids)
-        if not address_ids:
-            return JsonResponse({"error": "Keine Adressen ausgewaehlt."}, status=400)
+        erp_nr = str(body.get("erp_nr") or "").strip()
+        address_ids = body.get("address_ids")
+        if not erp_nr or not isinstance(address_ids, list) or not address_ids or any(
+            type(address_id) is not int or address_id <= 0 for address_id in address_ids
+        ):
+            return JsonResponse({"error": "Kunde und gültige Adress-IDs erforderlich."}, status=400)
 
         from customer.models import Address
 
-        addresses = list(Address.objects.filter(id__in=address_ids))
-        logger.info("Delete-Django-addresses: found {} addresses in DB", len(addresses))
-        if not addresses:
-            return JsonResponse({"error": "Keine Adressen gefunden."}, status=400)
-
-        count = len(addresses)
-        logger.info("Delete-Django-addresses: deleting {} addresses in Django", count)
-        Address.objects.filter(id__in=address_ids).delete()
-        logger.info("Delete-Django-addresses: deleted {} addresses", count)
+        addresses = Address.objects.filter(customer__erp_nr=erp_nr, id__in=set(address_ids))
+        count = addresses.count()
+        if count != len(set(address_ids)):
+            return JsonResponse({"error": "Adressen gehören nicht zum Kunden oder sind nicht mehr vorhanden. Bitte neu laden."}, status=400)
+        addresses.delete()
+        logger.info("Deleted {} GC-Bridge addresses for AdrNr={}", count, erp_nr)
         return JsonResponse({"success": True, "deleted": count})
+    except (ValueError, TypeError) as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
     except Exception as exc:
         logger.error("Address delete failed: {}\n{}", exc, traceback.format_exc())
         return JsonResponse({"error": str(exc)}, status=500)
@@ -599,6 +728,8 @@ def customer_delete_shopware_addresses_api(request):
     """Delete explicitly selected non-default addresses from one SW6 customer."""
     if request.method != "POST":
         return JsonResponse({"error": "POST erforderlich."}, status=405)
+    if not request.user.has_perm("customer.delete_address"):
+        return JsonResponse({"error": "Keine Berechtigung zum Löschen von Adressen."}, status=403)
     try:
         body = json.loads(request.body)
         customer_id = str(body.get("customer_id", "")).strip()
@@ -693,12 +824,13 @@ def customer_set_address_default_api(request):
         body = json.loads(request.body)
         if not isinstance(body, dict):
             raise ValueError("Ein JSON-Objekt ist erforderlich.")
-        result = CustomerSyncDirectionService().set_address_default(
-            erp_nr=str(body.get("erp_nr") or "").strip(),
-            django_address_id=body.get("django_address_id"),
-            role=str(body.get("role") or "").strip(),
-        )
+        role = body.get("role")
+        if role not in ("billing", "shipping"):
+            raise ValueError("Ungültige Adressrolle.")
+        result = _confirmed_contact_change(request, body, role=role)
         return JsonResponse({"success": True, **result})
+    except PermissionDenied:
+        return JsonResponse({"error": "Keine Berechtigung für diese Änderung."}, status=403)
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     except GraphQLMicrotechError as exc:

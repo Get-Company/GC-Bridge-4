@@ -1,0 +1,120 @@
+  .comparison-address-actions .comparison-address-actions { flex-wrap: wrap; }
+  .comparison-address-cell { display: flex; flex-direction: column; }
+  .comparison-address-cell .comparison-address-empty { display: grid; flex: 1; place-content: center; text-align: center; }
+  .comparison-address-cell .comparison-address-card {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    padding: 0;
+    background: #fff;
+    border-color: #d7e1eb;
+    border-radius: .65rem;
+    color: #182c45;
+    overflow-wrap: anywhere;
+    container-type: inline-size;
+  }
+  .contact-content { display: flex; flex-direction: column; flex: 1; padding: .8rem; }
+  .comparison-matrix > .contact-agreement { background: #e2f6e9; border-color: #c3e6cf; }
+  .contact-agreement .comparison-address-card { background: #f3fcf5; border-color: #95d6af; }
+  .comparison-address-card.contact-conflict { border-color: #e18a32; box-shadow: 0 0 0 .5px #e18a32; }
+  .contact-warning {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    padding: .52rem .8rem;
+    border-radius: .65rem .65rem 0 0;
+    border-bottom: 1px solid #f8d3a9;
+    background: #fff4e3;
+    color: #91430a;
+    font-size: .79rem;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  .contact-warning span { font-size: 1.1rem; line-height: 1; }
+  .contact-roles { display: flex; align-items: stretch; gap: .4rem; }
+  .contact-role {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: auto;
+    gap: .32rem;
+    min-height: 2.2rem;
+    padding: .38rem .34rem;
+    border: 1px solid #e2e8ef;
+    border-radius: .42rem;
+    background: #f0f3f7;
+    color: #526379;
+    font-size: .77rem;
+    line-height: 1.25;
+    font-weight: 500;
+    text-align: center;
+  }
+  .contact-role > span { flex-shrink: 0; font-size: 1rem; }
+  .contact-role.active { background: #e1f3f0; color: #095f59; border-color: #bfe4de; font-weight: 650; }
+  .contact-agreement .contact-role.active { background: #d6f1df; color: #106242; border-color: #bce6c9; }
+  button.contact-role { cursor: pointer; }
+  button.contact-role:hover, button.contact-role:focus-visible { border-color: #086760; }
+  .contact-details { flex: 1; padding: .9rem .15rem; color: #54677d; font-size: .8rem; line-height: 1.55; }
+  .contact-person { display: flex; align-items: center; gap: .55rem; margin-bottom: .28rem; color: #182c45; }
+  .contact-person strong { font-size: 1.1rem; font-weight: 650; line-height: 1.35; letter-spacing: -.02em; }
+  .contact-person small { font-size: .75rem; white-space: nowrap; }
+  .contact-company { font-size: .87rem; color: #344b63; }
+  .contact-note, .contact-match, .contact-pick { font-size: .79rem; font-weight: 600; color: #086760; }
+  .contact-match { color: #107051; }
+  .contact-pick:hover { text-decoration: underline; }
+  .contact-footer { padding-top: .55rem; border-top: 1px solid #dfe7ee; }
+  .contact-choices, .microtech-number-pair { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+  .contact-choices { justify-content: space-between; min-height: 2rem; }
+  .microtech-number-pair { font-size: .75rem; color: #586d82; font-variant-numeric: tabular-nums; }
+  .microtech-number-pair span + span { padding-left: .55rem; border-left: 1px solid #dbe3eb; }
+  .microtech-number-value { margin-left: .12rem; font-size: .88rem; color: #182c45; }
+  .contact-footer .merge-address-identifiers { padding: 0; border: 0; background: transparent; }
+  .contact-footer .merge-identifier { grid-template-columns: 5rem minmax(0, 1fr); align-items: center; gap: .4rem; }
+  .contact-footer .merge-identifier dd { font-size: .74rem; line-height: 1.35; }
+  .contact-footer .shopware-id-field { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .contact-footer .shopware-id-field textarea { grid-column: 1; padding: .3rem; font-size: .74rem; min-height: 2.5rem; }
+  .contact-footer .merge-identifier:has(.microtech-number-field) { display: block; padding: .5rem 0 0; }
+  .contact-footer .merge-identifier:has(.microtech-number-field) dt, .microtech-pair-title { display: none; }
+  .microtech-number-field {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(3.2rem, 5rem)) minmax(0, 1fr);
+    gap: .5rem;
+    align-items: end;
+  }
+  .microtech-number-field label { color: #53677c; font: 550 .75rem/1.35 system-ui, sans-serif; }
+  .microtech-number-field input { display: block; min-height: 2.25rem; margin-top: .2rem; font-size: .9rem; color: #182c45; }
+  .microtech-number-field button {
+    justify-self: end;
+    min-height: 2.25rem;
+    padding: .35rem .55rem;
+    border: 1px solid #086760;
+    border-radius: .4rem;
+    background: #086760;
+    color: white;
+    font: 600 .76rem/1.25 system-ui, sans-serif;
+    white-space: normal;
+  }
+  .contact-agreement .microtech-number-field button { border-color: #cdd8e3; background: white; color: #182c45; }
+  .contact-more { grid-column: 1 / -1; }
+  .contact-more summary { padding: .8rem 1rem; color: #446079; background: #fafcfe; font-size: .8rem; cursor: pointer; }
+  .contact-more .comparison-matrix { border: 0; border-radius: 0; }
+  @container (max-width: 20rem) {
+    .contact-roles { flex-direction: column; }
+    .contact-role { min-height: 1.8rem; }
+    .contact-footer .merge-identifier { display: block; }
+    .contact-footer .microtech-number-field { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .contact-footer .microtech-number-field button { grid-column: 1/-1; justify-self: stretch; }
+  }
+  .dark .comparison-address-cell .comparison-address-card { background: #1e293b; border-color: #475569; }
+  .dark .comparison-matrix > .contact-agreement { background: #052e25; border-color: #1c5648; }
+  .dark .contact-agreement .comparison-address-card { background: #12392e; border-color: #24785b; }
+  .dark .comparison-address-card.contact-conflict { border-color: #f59e0b; }
+  .dark .contact-warning { background: #451a03; color: #fde68a; border-color: #92400e; }
+  .dark .contact-role, .dark .contact-more summary { color: #cbd5e1; background: #263547; border-color: #475569; }
+  .dark .contact-role.active { background: #134e4a; color: #ccfbf1; border-color: #0f766e; }
+  .dark .contact-details, .dark .microtech-number-pair, .dark .microtech-number-field label { color: #becddd; }
+  .dark .contact-person, .dark .contact-company, .dark .microtech-number-value,
+  .dark .microtech-number-field input { color: #f1f5f9; }
+  .dark .contact-note, .dark .contact-match, .dark .contact-pick { color: #99f6e4; }
+  .dark .contact-footer, .dark .microtech-number-pair span + span { border-color: #475569; }
+  .dark .contact-footer .merge-address-identifiers { background: transparent; }

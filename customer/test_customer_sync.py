@@ -30,6 +30,7 @@ class OrderAddressRetentionTest(SimpleTestCase):
 class CustomerSyncContactBatchTest(SimpleTestCase):
     def test_graphql_contacts_are_grouped_with_their_default_flag(self):
         grouped = CustomerSyncService()._load_contacts_by_address(customer={
+            "customerNumber": "36415",
             "addresses": [
                 {"addressSubNumber": 4, "contacts": [
                     {"contactNumber": 1, "firstName": "Ada", "lastName": "Lovelace", "isDefault": False},
@@ -48,29 +49,21 @@ class CustomerSyncContactBatchTest(SimpleTestCase):
 
 class CustomerSyncDefaultContactTest(TestCase):
     def _sync(self, contacts, *, name1="Testfirma", name2=""):
-        erp = MagicMock()
+        erp = MagicMock(spec=["request_customer"])
         erp.request_customer.return_value = {"customer": {
-            "customerNumber": "36415",
-            "addresses": [{"addressSubNumber": 0, "contacts": contacts}],
+            "customerNumber": "36415", "erpAddressNumber": 36415,
+            "name1": name1, "name2": name2, "email": "office@example.org",
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{
+                "addressNumber": 36415, "addressSubNumber": 0,
+                "name1": name1, "name2": name2, "email": "postal@example.org",
+                "street": "Testweg 1", "zipCode": "12345", "city": "Musterstadt", "country": "DE",
+                "contacts": contacts,
+            }],
         }}
-        address_dataset = MagicMock()
-        address_dataset.find.return_value = True
-        address_dataset.get_field.side_effect = {
-            "AdrNr": "36415", "Na1": name1, "Na2": name2, "EMail1": "", "AdrId": 10,
-            "ReAnsNr": 0, "LiAnsNr": 0,
-        }.get
-        postal_dataset = MagicMock()
-        postal_dataset.set_range.return_value = True
-        postal_dataset.range_eof.side_effect = [False, True]
-        postal_dataset.get_field.side_effect = {
-            "ID": 20, "AnsNr": 0, "Na1": "Testfirma", "Na2": "", "Na3": "",
-            "Str": "Testweg 1", "PLZ": "12345", "Ort": "Musterstadt", "Land": "DE",
-            "EMail1": "", "Tel1": "",
-        }.get
-        with patch("customer.services.customer_sync.MicrotechAdresseService", return_value=address_dataset), patch(
-            "customer.services.customer_sync.MicrotechAnschriftService", return_value=postal_dataset
-        ):
-            return CustomerSyncService().sync_from_microtech("36415", erp=erp)
+        result = CustomerSyncService().sync_from_microtech("36415", erp=erp)
+        erp.request_customer.assert_called_once_with("36415")
+        return result
 
     def test_only_selected_contact_receives_default_roles_and_old_flags_are_repaired(self):
         customer = Customer.objects.create(erp_nr="36415", name="Testfirma")
@@ -92,6 +85,7 @@ class CustomerSyncDefaultContactTest(TestCase):
         self.assertEqual([row.erp_asp_nr for row in rows], [1, 2])
         self.assertEqual([(row.is_shipping, row.is_invoice) for row in rows], [(False, False), (True, True)])
         self.assertEqual(customer.shipping_address.erp_asp_nr, 2)
+        self.assertEqual([(row.erp_ans_id, row.erp_asp_id) for row in rows], [(20, 101), (20, 102)])
 
     def test_ambiguous_remote_defaults_do_not_select_an_arbitrary_contact(self):
         customer = self._sync([
@@ -136,3 +130,57 @@ class CustomerSyncDefaultContactTest(TestCase):
         Customer.objects.create(erp_nr="36415", company="Shopware GmbH")
         customer = self._sync([], name1="Firma", name2="Microtech GmbH")
         self.assertEqual(customer.company, "Shopware GmbH")
+
+    def test_graphql_preserves_ids_and_uses_contact_mail_and_postal_company(self):
+        Customer.objects.create(erp_nr="36415", company="Firma", erp_id=435)
+        customer = self._sync([
+            {"contactNumber": 0, "firstName": "Ada", "isDefault": True, "email": "ada@example.org"},
+            {"contactNumber": 1, "firstName": "Grace", "isDefault": False},
+        ], name1="Firma", name2="Test GmbH")
+        self.assertEqual(customer.erp_id, 435)
+        self.assertEqual(customer.name, "Test GmbH")
+        self.assertEqual(customer.company, "Test GmbH")
+        self.assertEqual(customer.billing_address.erp_asp_nr, 0)
+        self.assertEqual(customer.billing_address.company, "Test GmbH")
+        self.assertEqual(customer.billing_address.email, "ada@example.org")
+        self.assertEqual(customer.addresses.get(erp_asp_nr=1).email, "postal@example.org")
+        self.assertIsNone(customer.billing_address.erp_ans_id)
+        self.assertIsNone(customer.billing_address.erp_asp_id)
+
+    def test_ambiguous_shared_shopware_role_never_uses_database_order(self):
+        customer = Customer.objects.create(erp_nr="36415")
+        for letter in ("a", "b"):
+            customer.addresses.create(
+                api_id=letter * 32, erp_ans_nr=0, erp_asp_nr=0, is_shipping=True,
+            )
+        self._sync([{"contactNumber": 0, "isDefault": True}])
+        self.assertEqual(customer.addresses.count(), 2)
+        self.assertFalse(customer.addresses.filter(is_shipping=True).exists())
+        self.assertFalse(customer.addresses.filter(is_invoice=True).exists())
+
+    def test_partial_or_malformed_snapshot_never_removes_local_mappings(self):
+        customer = Customer.objects.create(erp_nr="36415", name="Original")
+        local = customer.addresses.create(api_id="a" * 32, erp_nr=36415, erp_ans_nr=2, erp_asp_nr=0, is_invoice=True)
+        erp = MagicMock(spec=["request_customer"])
+        contact = {"contactNumber": 0, "isDefault": True}
+        for rows in (
+            None, [{"addressSubNumber": 2}], [{"addressSubNumber": 2, "contacts": None}],
+            [{"addressSubNumber": 2, "contacts": [contact, contact]}],
+            [{"addressSubNumber": 2, "contacts": [{**contact, "addressSubNumber": 4}]}],
+            [{"addressSubNumber": 0.5, "contacts": [contact]}],
+            [{"addressSubNumber": 2, "contacts": [{**contact, "contactNumber": True}]}],
+            [{"addressSubNumber": 2, "contacts": [{**contact, "isDefault": "false"}]}],
+            [{"addressSubNumber": 2, "contacts": [{"contactNumber": 0}]}],
+        ):
+            erp.request_customer.return_value = {"customer": {
+                "customerNumber": "36415", "name1": "Wrong", "addresses": rows,
+            }}
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                CustomerSyncService().sync_from_microtech("36415", erp=erp)
+        customer.refresh_from_db()
+        self.assertEqual(customer.name, "Original")
+        erp.request_customer.return_value = {"customer": {"customerNumber": "36415", "addresses": []}}
+        CustomerSyncService().sync_from_microtech("36415", erp=erp)
+        self.assertEqual(customer.billing_address, local)
+        self._sync([{"contactNumber": 0, "isDefault": True}])
+        self.assertTrue(customer.addresses.filter(pk=local.pk, api_id=local.api_id, erp_ans_nr=2).exists())

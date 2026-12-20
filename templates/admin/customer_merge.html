@@ -118,10 +118,6 @@
   .comparison-address-copy:hover { background: #dbeafe; }
   .comparison-address-copy:disabled { cursor: wait; opacity: .55; }
   .comparison-address-copy-left { right: auto; left: -2.05rem; }
-  .comparison-address-card .merge-address-identifiers { margin: 0 0 .65rem; padding: 0; }
-  .comparison-address-card .merge-identifier { grid-template-columns: 5.25rem minmax(0, 1fr); }
-  .comparison-address-card .merge-contact-list { margin-top: .7rem; padding-top: .65rem; }
-  .comparison-address-card .merge-contact { background: #fff; }
   .comparison-address-empty { padding: .8rem 0; font-size: .75rem; color: #94a3b8; }
   .comparison-address-actions { min-height: 2.7rem; }
   .comparison-address-actions .comparison-empty { font-size: .75rem; }
@@ -157,7 +153,6 @@
   .dark .comparison-address-card { background: #1e293b; border-color: #334155; }
   .dark .comparison-address-copy { border-color: #1d4ed8; background: #172554; color: #93c5fd; }
   .dark .comparison-address-copy:hover { background: #1e3a8a; }
-  .dark .comparison-address-card .merge-contact { background: #0f172a; }
   .dark .comparison-address-empty { color: #64748b; }
   .dark .comparison-identity-match { border-color: #166534; background: #052e16; color: #86efac; }
   .dark .comparison-identity-different { border-color: #92400e; background: #451a03; color: #fcd34d; }
@@ -196,54 +191,9 @@
   .shopware-id-field textarea { resize: vertical; }
   .shopware-id-value { display: block; }
   .shopware-id-field button { grid-column: 2; justify-self: end; }
-  .merge-identifier .microtech-number-field {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
-    gap: .4rem;
-    align-items: end;
-  }
-  .microtech-pair-title {
-    grid-column: 1 / -1;
-    margin-bottom: -.15rem;
-    color: #2563eb;
-    font: 700 .62rem/1.2 sans-serif;
-    letter-spacing: .06em;
-    text-transform: uppercase;
-  }
-  .microtech-number-field label,
-  .microtech-number-pair > div { min-width: 0; font: 500 .62rem/1.2 sans-serif; color: #64748b; }
-  .microtech-number-field input,
-  .microtech-number-value {
-    box-sizing: border-box;
-    display: flex;
-    align-items: center;
-    min-height: 2rem;
-    margin-top: .2rem;
-    padding: .35rem .5rem;
-    border: 1px solid #cbd5e1;
-    border-radius: .35rem;
-    background: #fff;
-    font: 500 .8rem/1.2 ui-monospace, monospace;
-    color: #334155;
-  }
-  .microtech-number-pair {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: .4rem;
-    margin: .55rem 0;
-    padding: .45rem;
-    border: 1px solid #bfdbfe;
-    border-radius: .4rem;
-    background: #eff6ff;
-  }
-  .microtech-number-pair dt { margin: 0; }
-  .microtech-number-pair dd { margin: 0; }
   .merge-identifier input { width: 100%; min-width: 0; padding: .35rem .5rem; border: 1px solid #cbd5e1; border-radius: .35rem; background: #fff; }
   .merge-identifier button { flex-shrink: 0; font-size: .7rem; font-weight: 500; color: #2563eb; }
   .merge-address-identifiers { margin: .75rem 0 1rem; padding: .5rem .75rem; background: transparent; }
-  .merge-contact-list { margin: .9rem 0 0; padding-top: .75rem; border-top: 1px solid #e2e8f0; }
-  .merge-contact-list h4 { margin: 0 0 .5rem; font-size: .65rem; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: #64748b; }
-  .merge-contact { margin: .4rem 0; padding: .65rem .75rem; border-radius: .45rem; background: #f8fafc; }
   .merge-contact-map { display: block; width: 100%; margin-top: .5rem; padding: .35rem .45rem; border: 1px solid #cbd5e1; border-radius: .35rem; background: #fff; font-size: .75rem; }
   .merge-dialog { --merge-bg: #fff; --merge-muted: #f8fafc; --merge-line: #e2e8f0; --merge-text: #1e293b; --merge-subtle: #64748b; color: var(--merge-text); background: var(--merge-bg); width: min(1120px, calc(100vw - 3rem)); max-width: none; max-height: calc(100dvh - 3rem); margin: auto; padding: 0; border: 1px solid var(--merge-line); border-radius: 1rem; box-shadow: 0 24px 80px #0f172a33; }
   .merge-dialog::backdrop { background: #0f172a80; backdrop-filter: blur(3px); }
@@ -302,13 +252,6 @@
   .dark .merge-identifier input { background: #0f172a; border-color: #475569; }
   .dark .shopware-id-field textarea,
   .dark .shopware-id-value { background: #0f172a; border-color: #475569; color: #e2e8f0; }
-  .dark .microtech-number-field label { color: #94a3b8; }
-  .dark .microtech-number-pair > div { color: #94a3b8; }
-  .dark .microtech-number-value { background: #0f172a; border-color: #475569; color: #e2e8f0; }
-  .dark .microtech-pair-title { color: #93c5fd; }
-  .dark .microtech-number-pair { background: #172554; border-color: #1d4ed8; }
-  .dark .merge-contact-list { border-color: #334155; }
-  .dark .merge-contact { background: #1e293b66; }
   .dark .merge-contact-map { background: #0f172a; border-color: #475569; color: #e2e8f0; }
   .dark .merge-dialog { --merge-bg: #111827; --merge-muted: #1e293b; --merge-line: #334155; --merge-text: #e2e8f0; --merge-subtle: #94a3b8; }
   .dark .merge-launcher, .dark .merge-launcher h2, .dark .merge-selection-grid select, .dark .merge-preview-button { border-color: #334155; }
@@ -328,6 +271,7 @@
     .merge-address-comparison .merge-table-wrap { margin: 0 .5rem .5rem; }
     .merge-selection-grid { grid-template-columns: 1fr; gap: 1rem; }
   }
+  {% include "admin/_customer_merge_contacts.css" %}
 </style>
 
 <div class="flex flex-col gap-6" id="merge-app">
@@ -434,6 +378,8 @@
   </div>
 </div>
 
+{% include "admin/_customer_merge_assignment.html" %}
+
 <dialog id="sw-merge-modal" class="merge-dialog" aria-labelledby="sw-merge-modal-title" aria-describedby="sw-merge-modal-description">
   <header class="merge-dialog-header">
     <div>
@@ -465,6 +411,7 @@ let searchProgress = null;
 const openAddressGroups = new Set();
 const ADDRESS_GROUP_PAGE_SIZE = 50;
 const visibleAddressGroupCounts = new Map();
+const selectedAddressIds = new Map();
 const SEARCH_BUTTON_IDLE = '<span class="material-symbols-outlined text-sm">search</span> Suchen';
 
 const SYSTEMS = [
@@ -475,67 +422,7 @@ const SYSTEMS = [
 
 /* ── helpers ──────────────────────────────────────────── */
 function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML.replaceAll('"', '&quot;').replaceAll("'", '&#39;'); }
-function editableCustomerNumberField(erpNr, sysKey, customer) {
-  return `<div class="customer-number-field">
-      <input type="text" value="${esc(customer.customerNr)}" aria-label="${esc(customer.customerNrLabel)}"
-        autocomplete="off">
-      <button type="button" data-erp-nr="${esc(erpNr)}" onclick="updateCustomerNumber(this.dataset.erpNr, '${sysKey}', this)">
-        Speichern
-      </button>
-  </div>`;
-}
-function editableBridgeCustomerName(erpNr, raw, customer) {
-  return `<div class="customer-number-field">
-      <input type="text" value="${esc(customer.name)}" aria-label="Name GC-Bridge" autocomplete="off"
-        data-erp-nr="${esc(erpNr)}" data-customer-id="${esc(raw.id)}">
-      <button type="button" onclick="updateBridgeCustomerName(this)">Speichern</button>
-  </div>`;
-}
-function identifierLabel(label, status = '') {
-  return `${esc(label)}${status}`;
-}
-function identifierRows(entries) {
-  return entries.map(([label, value, status = '']) => `<div class="merge-identifier"><dt>${identifierLabel(label, status)}</dt><dd>${esc(value ?? '—') || '—'}</dd></div>`).join('');
-}
-function editableShopwareMapping(label, value, action, idKey, idValue, erpNr, status = '') {
-  return `<div class="merge-identifier"><dt>${identifierLabel(label, status)}</dt><dd><div class="customer-number-field shopware-id-field">
-      <textarea rows="2" aria-label="${esc(label)}" autocomplete="off"
-        data-erp-nr="${esc(erpNr)}" data-id-key="${esc(idKey)}" data-id-value="${esc(idValue)}">${esc(value)}</textarea>
-      <button type="button" onclick="updateShopwareMapping(this, '${esc(action)}')">Speichern</button>
-  </div></dd></div>`;
-}
-function editableMicrotechMapping(address) {
-  return `<div class="merge-identifier"><dt>microtech</dt><dd><div class="microtech-number-field"
-      data-address-id="${esc(address.id)}">
-      <div class="microtech-pair-title">Microtech-Zuordnung</div>
-      <label>AnsNr<input type="number" min="0" value="${esc(address.microtechAddressNumber)}" aria-label="microtech AnsNr" autocomplete="off"></label>
-      <label>AnspNr<input type="number" min="0" value="${esc(address.microtechContactNumber)}" aria-label="microtech AnspNr" autocomplete="off"></label>
-      <button type="button" onclick="updateMicrotechAddressMapping(this)">Speichern</button>
-  </div></dd></div>`;
-}
-function shopwareCustomerMapping(nr, raw, status = '') {
-  const target = searchData[nr]?.django;
-  const transfer = target?.id
-    ? `<button type="button" data-erp-nr="${esc(nr)}" onclick="adoptShopwareCustomerId(this.dataset.erpNr, this)">Zu GC-Bridge übernehmen</button>`
-    : '';
-  return `<div class="merge-identifier"><dt>${identifierLabel('SW6-ID', status)}</dt><dd><div class="customer-number-field shopware-id-field">
-      <span class="shopware-id-value">${esc(raw.id || '—')}</span>${transfer}
-  </div></dd></div>`;
-}
-function customerIdentifiers(nr, sysKey, raw, customer, { customerNumberStatus = '', shopwareCustomerIdStatus = '' } = {}) {
-  const number = sysKey === 'microtech' ? esc(customer.customerNr) || '—' : editableCustomerNumberField(nr, sysKey, customer);
-  const ids = sysKey === 'django'
-    ? editableShopwareMapping('SW6-ID', raw.api_id || '', 'update_shopware_id', 'customer_id', raw.id, nr, shopwareCustomerIdStatus)
-    : sysKey === 'shopware' ? shopwareCustomerMapping(nr, raw, shopwareCustomerIdStatus) : [];
-  const deleteDjango = sysKey === 'django'
-    ? `<div class="mt-2 flex justify-end"><button type="button" onclick="deleteDjangoCustomer('${esc(nr)}', this)"
-        class="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300">
-        <span class="material-symbols-outlined" style="font-size:14px">delete</span>GC-Bridge-Kunde löschen
-      </button></div>`
-    : '';
-  return `<dl class="merge-identifiers merge-customer-identifiers" aria-label="Kennungen ${esc(sysKey === 'django' ? 'GC-Bridge' : sysKey)}">
-    <div class="merge-identifier"><dt>${identifierLabel(customer.customerNrLabel, customerNumberStatus)}</dt><dd>${number}</dd></div>${Array.isArray(ids) ? identifierRows(ids) : ids}</dl>${deleteDjango}`;
-}
+{% include "admin/_customer_merge_identifiers.js" %}
 function toggleSection(btn) {
   const shouldOpen = !btn.classList.contains('open');
   const group = btn.dataset.addressToggle;
@@ -578,407 +465,7 @@ customerMergeSearchButton.addEventListener('click', event => {
 });
 
 /* ── Normalize data into common format per system ───── */
-function normalize(d, sys) {
-  if (!d || d.error) return null;
-  if (sys === 'shopware') {
-    const name = [d.firstName, d.lastName].filter(Boolean).join(' ');
-    return {
-      name: d.company || name || '',
-      customerNr: d.customerNumber || '',
-      customerNrLabel: 'Kundennr.',
-      email: d.email || '',
-      systemId: d.id || '',
-      systemIdLabel: 'SW6-ID',
-      extra: [
-        d.lastLogin ? `Login: ${d.lastLogin}` : '',
-      ].filter(Boolean),
-      addresses: (d.addresses || []).map(a => {
-        const n = [a.salutation, a.title, a.firstName, a.lastName].filter(Boolean).join(' ');
-        return {
-          id: a.id || '', label: a.company || n,
-          contactName: n,
-          street: a.street||'', zip: a.zipcode||'', city: a.city||'', country: a.countryIso||'',
-          email: a.email||'', isShipping: Boolean(a.is_shipping), isBilling: Boolean(a.is_invoice),
-        };
-      }),
-      orders: [],
-    };
-  }
-  if (sys === 'django') {
-    return {
-      name: d.name || '',
-      customerNr: d.erp_nr || '',
-      customerNrLabel: 'AdrNr',
-      email: d.email || '',
-      systemId: d.api_id || '',
-      systemIdLabel: 'SW6-ID',
-      extra: [
-        d.vat_id ? `USt-ID: ${d.vat_id}` : '',
-      ].filter(Boolean),
-      addresses: (d.addresses || []).map(a => {
-        return {
-          id: a.id, apiId: a.api_id || '',
-          microtechAddressNumber: a.erp_ans_nr ?? '',
-          microtechContactNumber: a.erp_asp_nr ?? '',
-          label: [a.name1, a.name2].filter(Boolean).join(' / '),
-          contactName: [a.first_name, a.last_name].filter(Boolean).join(' '),
-          street: a.street||'', zip: a.postal_code||'', city: a.city||'', country: a.country_code||'',
-          email: a.email||'', phone: a.phone||'',
-          isShipping: Boolean(a.is_shipping), isBilling: Boolean(a.is_invoice),
-        };
-      }),
-      orders: (d.orders || []).map(o => ({
-        nr: o.order_number||'', total: o.total_price||'', state: o.order_state||'',
-        date: o.purchase_date ? new Date(o.purchase_date).toLocaleDateString('de-DE') : '',
-      })),
-    };
-  }
-  // microtech
-  return {
-    name: d.name || '',
-    customerNr: d.erp_nr || '',
-    customerNrLabel: 'AdrNr',
-    email: d.email || '',
-    extra: [],
-    addresses: (d.addresses || []).map(a => ({
-      microtechAddressNumber: a.ans_nr ?? '',
-      contacts: (a.contacts || (a.contact_numbers || []).map(asp_nr => ({asp_nr}))).map(contact => ({
-        microtechContactNumber: contact.asp_nr ?? '',
-        title: contact.title || '',
-        name: [contact.first_name, contact.last_name].filter(Boolean).join(' '),
-        email: contact.email || '',
-        phone: contact.phone || '',
-        isDefault: Boolean(contact.is_default),
-      })),
-      label: [a.name1, a.name2].filter(Boolean).join(' / '),
-      street: a.street||'', zip: a.postal_code||'', city: a.city||'',
-      country: a.country_code||'', email: a.email||'',
-      isShipping: Boolean(a.is_shipping), isBilling: Boolean(a.is_invoice),
-    })),
-    orders: [],
-  };
-}
-
-function standardAddressBadges(address, synchronizedDefaults = {}) {
-  const badges = [];
-  const linkedClass = 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300';
-  if (address.isShipping) {
-    const color = synchronizedDefaults.shipping ? linkedClass : 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300';
-    badges.push(`<span class="rounded-full px-2 py-0.5 text-[10px] font-semibold ${color}">Lieferadresse</span>`);
-  }
-  if (address.isBilling) {
-    const color = synchronizedDefaults.billing ? linkedClass : 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300';
-    badges.push(`<span class="rounded-full px-2 py-0.5 text-[10px] font-semibold ${color}">Rechnungsadresse</span>`);
-  }
-  return badges.length ? `<div class="flex flex-wrap gap-1">${badges.join('')}</div>` : '';
-}
-
-function localAddressLabel(address) {
-  const contact = [address.first_name, address.last_name].filter(Boolean).join(' ');
-  const place = [address.street, address.postal_code, address.city].filter(Boolean).join(', ');
-  return contact || address.name1 || place || 'Bestehende GC-Bridge-Adresse';
-}
-
-function microtechContactMapping(nr, address, contact) {
-  const localAddresses = searchData[nr]?.django?.addresses || [];
-  const ansNr = address.microtechAddressNumber;
-  const aspNr = contact?.microtechContactNumber ?? '';
-  const selected = localAddresses.find(local => String(local.erp_ans_nr ?? local.microtechAddressNumber) === String(ansNr)
-    && String(local.erp_asp_nr ?? local.microtechContactNumber ?? '') === String(aspNr));
-  const options = localAddresses.map(local => `<option value="${esc(local.id)}"${selected?.id === local.id ? ' selected' : ''}>${esc(localAddressLabel(local))}</option>`).join('');
-  if (!options) return '<div class="mt-2 text-[10px] text-gray-400">Keine bestehende GC-Bridge-Adresse verfügbar.</div>';
-  return `<select class="merge-contact-map" aria-label="Bestehende GC-Bridge-Adresse zuordnen"
-      data-ans-nr="${esc(ansNr)}" data-asp-nr="${esc(aspNr)}" onchange="assignMicrotechMapping(this)">
-      <option value="">Bestehende GC-Bridge-Adresse zuordnen …</option>${options}
-  </select>`;
-}
-
-function microtechContacts(nr, address) {
-  const contacts = address.contacts || [];
-  const addressNumber = address.microtechAddressNumber === '' ? '—' : address.microtechAddressNumber;
-  const numberPair = contactNumber => `<dl class="microtech-number-pair" aria-label="Microtech-Kennung">
-    <div class="microtech-pair-title">Microtech-Kennung</div>
-    <div><dt>AnsNr</dt><dd class="microtech-number-value">${esc(addressNumber)}</dd></div>
-    <div><dt>AnspNr</dt><dd class="microtech-number-value">${esc(contactNumber)}</dd></div>
-  </dl>`;
-  const contactRows = contacts.length ? contacts.map(contact => {
-    const number = contact.microtechContactNumber === '' ? '—' : contact.microtechContactNumber;
-    const name = [contact.title, contact.name].filter(Boolean).join(' ') || 'Ohne Namen';
-    return `<div class="merge-contact">
-      <div class="font-medium text-xs">${esc(name)}</div>
-      ${numberPair(number)}
-      ${contact.email ? `<div class="mt-1 truncate text-[10px] text-gray-400">${esc(contact.email)}</div>` : ''}
-      ${microtechContactMapping(nr, address, contact)}
-    </div>`;
-  }).join('') : `<div class="merge-contact">${numberPair('—')}${microtechContactMapping(nr, address, null)}</div>`;
-  return `<div class="merge-contact-list"><h4>${contacts.length ? `Ansprechpartner (${contacts.length})` : 'Anschrift ohne Ansprechpartner'}</h4>${contactRows}</div>`;
-}
-
-/* ── Shared comparison matrix ────────────────────────── */
-function comparisonData(nr, sysKey) {
-  return normalize(searchData[nr]?.[sysKey], sysKey);
-}
-
-function comparisonUnavailable(nr, sysKey) {
-  const raw = searchData[nr]?.[sysKey];
-  const state = getCellState(nr, sysKey);
-  if (raw?.error || state === 'failed') {
-    return '<span class="text-xs text-amber-600 dark:text-amber-400">Nicht verfügbar</span>';
-  }
-  if (state === 'loading' || state === 'pending') {
-    return `<span class="inline-flex items-center gap-1 text-xs text-gray-400">${spinner()} Lädt …</span>`;
-  }
-  return '<span class="comparison-empty">—</span>';
-}
-
-function comparisonValue(value, { mono = false, diff = false, title = '' } = {}) {
-  const hasValue = value !== '' && value !== null && value !== undefined;
-  const display = hasValue ? esc(value) : '<span class="comparison-empty">—</span>';
-  return `<div class="comparison-value ${mono ? 'font-mono text-xs' : ''} ${diff ? 'diff-highlight rounded' : ''}"
-    ${title ? `title="${esc(title)}"` : ''}>${display}</div>`;
-}
-
-function comparisonDiff(values) {
-  const present = values.filter(value => value !== '' && value !== null && value !== undefined);
-  return new Set(present).size > 1;
-}
-
-function hasComparableValues(values) {
-  return values.filter(value => value !== '' && value !== null && value !== undefined).length >= 2;
-}
-
-function comparisonIdentityStatus(values) {
-  if (!hasComparableValues(values)) return '';
-  const normalized = values
-    .filter(value => value !== '' && value !== null && value !== undefined)
-    .map(value => String(value).trim().toLowerCase());
-  const matches = new Set(normalized).size === 1;
-  return `<span class="comparison-identity-status comparison-identity-${matches ? 'match' : 'different'}"
-    title="${matches ? 'Alle vorhandenen Kennungen stimmen überein' : 'Vorhandene Kennungen unterscheiden sich'}">
-    ${matches ? '✓ identisch' : '≠ unterschiedlich'}
-  </span>`;
-}
-
-function comparisonRow(label, cells, { labelDetail = '', labelStatus = '', labelClass = '', cellClass = '' } = {}) {
-  return `<div class="comparison-label ${labelClass}">${esc(label)}${labelDetail ? `<span class="comparison-label-detail">${esc(labelDetail)}</span>` : ''}${labelStatus}</div>`
-    + cells.map(cell => `<div class="comparison-cell ${cellClass}">${cell}</div>`).join('');
-}
-
-function comparisonSection(label, detail = '') {
-  return `<div class="comparison-section"><strong>${esc(label)}</strong>${detail ? `<span>${esc(detail)}</span>` : ''}</div>`;
-}
-
-function comparisonSystemHeader(nr, system) {
-  return `<div class="comparison-system-header">
-    <span class="text-[10px] font-semibold uppercase tracking-wider text-gray-400 flex items-center gap-1">
-      <span class="material-symbols-outlined" style="font-size:12px">${system.icon}</span> ${system.label}
-      <span id="column-status-${esc(nr)}-${system.key}">${columnStatusLabel(nr, system.key)}</span>
-    </span>
-  </div>`;
-}
-
-function comparisonAddressActions(nr, sysKey, addresses) {
-  if (!addresses.length) return '<div class="comparison-empty">—</div>';
-  if (sysKey === 'microtech') return '<div class="comparison-empty">Keine Sammelaktion</div>';
-
-  const groupId = `addr-group-${nr}-${sysKey}`;
-  return `<div class="comparison-address-actions flex items-center gap-2">
-    <label class="flex items-center gap-1.5 text-[10px] text-gray-400 cursor-pointer select-none">
-      <input type="checkbox" class="rounded" onchange="toggleAllAddr(this, '${groupId}')"> Alle
-    </label>
-    <button onclick="deleteSelectedAddresses('${esc(nr)}', '${groupId}', '${sysKey}')"
-      class="ml-auto px-2 py-0.5 text-[10px] rounded border border-red-300 dark:border-red-700 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition flex items-center gap-1 disabled:opacity-30"
-      id="del-btn-${groupId}">
-      <span class="material-symbols-outlined" style="font-size:12px">delete</span> Markierte löschen
-    </button>
-  </div>`;
-}
-
-function synchronizedAddressDefaults(group) {
-  const django = group.django || [];
-  const shopware = group.shopware || [];
-  const microtech = group.microtech || [];
-  if (django.length !== 1 || shopware.length !== 1 || microtech.length !== 1) return null;
-
-  const djangoAddress = django[0];
-  const shopwareAddress = shopware[0];
-  const microtechAddress = microtech[0];
-  const isFullyMapped = djangoAddress.id && djangoAddress.apiId
-    && String(djangoAddress.apiId).toLowerCase() === String(shopwareAddress.id || '').toLowerCase()
-    && djangoAddress.microtechAddressNumber !== ''
-    && String(djangoAddress.microtechAddressNumber) === String(microtechAddress.microtechAddressNumber);
-  if (!isFullyMapped) return null;
-
-  return {
-    billing: Boolean(djangoAddress.isBilling && shopwareAddress.isBilling && microtechAddress.isBilling),
-    shipping: Boolean(djangoAddress.isShipping && shopwareAddress.isShipping && microtechAddress.isShipping),
-  };
-}
-
-function synchronizedDefaultActions(nr, group) {
-  const defaults = synchronizedAddressDefaults(group);
-  if (!defaults) return '';
-
-  const djangoAddress = group.django[0];
-
-  const roleButton = (role, label, icon, active) => `<button type="button"
-      data-default-current="${active ? 'true' : 'false'}"
-      title="${esc(label)} in SW6, GC-Bridge und Microtech setzen"
-      onclick="setSynchronizedAddressDefault('${esc(nr)}', '${esc(djangoAddress.id)}', '${role}', this)"
-      class="inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] font-medium transition
-        ${active
-          ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
-          : 'border-gray-300 text-gray-500 hover:border-primary-400 hover:text-primary-700 dark:border-gray-600 dark:text-gray-300'}">
-      <span class="material-symbols-outlined" style="font-size:12px">${icon}</span>${label}
-    </button>`;
-  return `<div class="mt-2 flex flex-wrap gap-1" aria-label="Standardadresse systemübergreifend setzen">
-    ${roleButton('billing', 'Rechnung', 'receipt_long', defaults.billing)}
-    ${roleButton('shipping', 'Lieferung', 'local_shipping', defaults.shipping)}
-  </div>`;
-}
-
-function comparisonAddressCard(nr, sysKey, address, defaultActions = '', synchronizedDefaults = {}) {
-  const canDelete = sysKey === 'django' || sysKey === 'shopware';
-  const groupId = `addr-group-${nr}-${sysKey}`;
-  const flags = standardAddressBadges(address, synchronizedDefaults);
-  const checkbox = canDelete && address.id
-    ? `<input type="checkbox" value="${address.id}" class="rounded mt-0.5 addr-cb-${groupId}" style="flex-shrink:0">`
-    : '';
-  const copyToDjango = sysKey === 'shopware' && address.id
-    ? `<button type="button" class="comparison-address-copy" title="Diese SW6-Adresse nach GC-Bridge kopieren"
-        aria-label="Diese SW6-Adresse nach GC-Bridge kopieren" onclick="adoptShopwareAddress('${esc(nr)}', '${esc(searchData[nr]?.shopware?.id || '')}', '${esc(address.id)}', this)">
-        <span class="material-symbols-outlined" style="font-size:18px">arrow_forward</span>
-      </button>`
-    : '';
-  const copyToShopware = sysKey === 'django' && address.id && searchData[nr]?.shopware?.id
-    ? `<button type="button" class="comparison-address-copy comparison-address-copy-left" title="Diese GC-Bridge-Adresse nach SW6 kopieren"
-        aria-label="Diese GC-Bridge-Adresse nach SW6 kopieren" onclick="adoptDjangoAddress('${esc(nr)}', '${esc(address.id)}', this)">
-        <span class="material-symbols-outlined" style="font-size:18px">arrow_back</span>
-      </button>`
-    : '';
-  const mappings = sysKey === 'shopware'
-    ? `<dl class="merge-identifiers merge-address-identifiers">${identifierRows([['SW6-Adress-ID', address.id]])}</dl>`
-    : sysKey === 'django'
-      ? `<dl class="merge-identifiers merge-address-identifiers">${editableShopwareMapping('SW6-Adress-ID', address.apiId, 'update_shopware_address_id', 'address_id', address.id, nr)}${editableMicrotechMapping(address)}</dl>`
-      : '';
-  const microtechContactsHtml = sysKey === 'microtech' ? microtechContacts(nr, address) : '';
-
-  return `<article class="comparison-address-card flex gap-2">
-    ${copyToDjango}${copyToShopware}
-    ${checkbox}
-    <div class="flex-1 min-w-0">
-      ${flags ? `<div class="mb-2 flex flex-wrap items-center justify-end gap-x-3 gap-y-1">${flags}</div>` : ''}
-      ${mappings ? `<div class="mb-2">${mappings}</div>` : ''}
-      <div class="font-medium text-sm">${esc(address.label) || '<span class="comparison-empty">Ohne Bezeichnung</span>'}</div>
-      ${address.contactName ? `<div class="text-gray-400">${esc(address.contactName)}</div>` : ''}
-      <div class="text-gray-500">${esc(address.street)}</div>
-      <div class="text-gray-500">${esc(address.zip)} ${esc(address.city)} ${address.country ? esc(address.country) : ''}</div>
-      ${address.email ? `<div class="text-gray-400 truncate">${esc(address.email)}</div>` : ''}
-      ${address.phone ? `<div class="text-gray-400">${esc(address.phone)}</div>` : ''}
-      ${microtechContactsHtml}
-      ${defaultActions}
-    </div>
-  </article>`;
-}
-
-function addressComparisonGroups(nr) {
-  const sources = Object.fromEntries(SYSTEMS.map(system => [system.key, comparisonData(nr, system.key) || {addresses: []}]));
-  const django = sources.django.addresses || [];
-  const shopware = sources.shopware.addresses || [];
-  const microtech = sources.microtech.addresses || [];
-  const usedDjango = new Set();
-  const usedShopware = new Set();
-  const groups = [];
-
-  const valueForPair = value => value === '' || value === null || value === undefined ? '' : String(value);
-  const pairKey = (ansNr, aspNr) => `${valueForPair(ansNr)}\u0000${valueForPair(aspNr)}`;
-  const pairDetail = (ansNr, aspNr, suffix = '') =>
-    `AnsNr ${valueForPair(ansNr) || '—'} · AnspNr ${valueForPair(aspNr) || '—'}${suffix}`;
-  const djangoByPair = new Map();
-  django.forEach((address, index) => {
-    const key = pairKey(address.microtechAddressNumber, address.microtechContactNumber);
-    if (!djangoByPair.has(key)) djangoByPair.set(key, []);
-    djangoByPair.get(key).push({address, index});
-  });
-  const shopwareById = new Map();
-  shopware.forEach((address, index) => {
-    const id = String(address.id || '');
-    if (!id) return;
-    if (!shopwareById.has(id)) shopwareById.set(id, []);
-    shopwareById.get(id).push({address, index});
-  });
-  const djangoForPair = (ansNr, aspNr) => (djangoByPair.get(pairKey(ansNr, aspNr)) || [])
-    .filter(entry => !usedDjango.has(entry.index))
-    .map(entry => entry.address);
-  const shopwareFor = addresses => {
-    const ids = new Set(addresses.map(address => String(address.apiId || '')).filter(Boolean));
-    const matches = [];
-    ids.forEach(id => (shopwareById.get(id) || []).forEach(entry => {
-      if (!usedShopware.has(entry.index)) matches.push(entry.address);
-    }));
-    return matches;
-  };
-  const djangoIndex = new Map(django.map((address, index) => [address, index]));
-  const shopwareIndex = new Map(shopware.map((address, index) => [address, index]));
-  const markUsed = (addresses, indexByAddress, used) => addresses.forEach(address => used.add(indexByAddress.get(address)));
-
-  microtech.forEach(address => {
-    const ansNr = address.microtechAddressNumber;
-    const contacts = address.contacts?.length ? address.contacts : [null];
-    contacts.forEach(contact => {
-      const aspNr = contact?.microtechContactNumber ?? '';
-      const local = djangoForPair(ansNr, aspNr);
-      const sw = shopwareFor(local);
-      markUsed(local, djangoIndex, usedDjango);
-      markUsed(sw, shopwareIndex, usedShopware);
-      groups.push({
-        label: `Adresse ${groups.length + 1}`,
-        detail: pairDetail(ansNr, aspNr),
-        shopware: sw,
-        django: local,
-        microtech: [{...address, contacts: contact ? [contact] : []}],
-      });
-    });
-  });
-
-  django.forEach((address, index) => {
-    if (usedDjango.has(index)) return;
-    const ansNr = address.microtechAddressNumber;
-    const aspNr = address.microtechContactNumber;
-    const local = djangoForPair(ansNr, aspNr);
-    const sw = shopwareFor(local);
-    markUsed(local, djangoIndex, usedDjango);
-    markUsed(sw, shopwareIndex, usedShopware);
-    groups.push({
-      label: `Adresse ${groups.length + 1}`,
-      detail: valueForPair(ansNr) || valueForPair(aspNr)
-        ? pairDetail(ansNr, aspNr, ' · nicht in Microtech gefunden')
-        : 'noch nicht zugeordnet',
-      shopware: sw, django: local, microtech: [],
-    });
-  });
-
-  shopware.forEach((address, index) => {
-    if (usedShopware.has(index)) return;
-    groups.push({
-      label: `Adresse ${groups.length + 1}`,
-      detail: 'noch nicht zugeordnet',
-      shopware: [address], django: [], microtech: [],
-    });
-  });
-  return groups;
-}
-
-function comparisonAddressCell(nr, sysKey, addresses, defaultActions = '', synchronizedDefaults = {}) {
-  if (!addresses.length) return '<div class="comparison-address-empty">Keine zugeordnete Adresse</div>';
-  return addresses.map(address => comparisonAddressCard(nr, sysKey, address, defaultActions, synchronizedDefaults)).join('');
-}
-
-function addressGroupShopwareIdStatus(group) {
-  const shopwareAddress = group.shopware?.length === 1 ? group.shopware[0] : null;
-  const djangoAddress = group.django?.length === 1 ? group.django[0] : null;
-  return comparisonIdentityStatus([shopwareAddress?.id, djangoAddress?.apiId]);
-}
+{% include "admin/_customer_merge_comparison.js" %}
 
 /* ── search ──────────────────────────────────────────── */
 const MICROTECH_JOB_TIMEOUT_MS = 150000;
@@ -1280,6 +767,7 @@ async function doSearch() {
 
   setSearchButtonLoading(true);
   document.getElementById('results-area').classList.remove('hidden');
+  selectedAddressIds.clear();
   searchData = {};
   searchErps = [];
   document.getElementById('results-rows').innerHTML = loaderCell();
@@ -1423,7 +911,7 @@ function renderComparisonRow(nr) {
   const customerNumberValues = values('customerNr');
   const shopwareCustomerIdValues = [data.shopware?.systemId, data.django?.systemId];
   const customerNumberStatus = comparisonIdentityStatus(customerNumberValues);
-  const shopwareCustomerIdStatus = comparisonIdentityStatus(shopwareCustomerIdValues);
+  const shopwareCustomerIdStatus = comparisonIdentityStatus(shopwareCustomerIdValues.map(canonicalShopwareId));
   const addressCounts = SYSTEMS.map(system => data[system.key]?.addresses?.length || 0);
   const addressGroups = addressComparisonGroups(nr);
   const visibleGroupCount = Math.min(
@@ -1436,12 +924,11 @@ function renderComparisonRow(nr) {
   html += `<div class="bg-gray-50 dark:bg-gray-800 px-4 py-2 border-b border-gray-200 dark:border-gray-700 flex items-center gap-3">
     <span class="font-mono font-semibold" style="font-size:2rem;line-height:1">${esc(nr)}</span>
     <span id="row-spinner-${esc(nr)}" class="${isRowLoading(nr) ? '' : 'hidden'}">${spinner()}</span>
-    <span class="text-xs text-gray-400">Vergleich nach gemeinsamen Datenzeilen</span>
   </div>`;
   html += `<div class="comparison-matrix">
     <div class="comparison-matrix-corner">Merkmal</div>
     ${SYSTEMS.map(system => comparisonSystemHeader(nr, system)).join('')}
-    ${comparisonSection('Stammdaten', 'Die drei Werte beginnen und enden in derselben Zeile.')}
+    ${comparisonSection('Stammdaten')}
     ${comparisonRow('Kennungen', SYSTEMS.map(system => {
       const raw = searchData[nr]?.[system.key];
       const customer = data[system.key];
@@ -1464,30 +951,12 @@ function renderComparisonRow(nr) {
       const customer = data[system.key];
       return customer ? comparisonValue(customer.extra.join(' · ')) : comparisonUnavailable(nr, system.key);
     }))}
-    ${comparisonSection('Adressen', `SW6 ${addressCounts[0]} · GC-Bridge ${addressCounts[1]} · Microtech ${addressCounts[2]}. Jede Zeile ist eine gemeinsame Zuordnung.`)}
+    ${comparisonSection('Adressen', `SW6 ${addressCounts[0]} · GC-Bridge ${addressCounts[1]} · Microtech ${addressCounts[2]}`)}
     ${comparisonRow('Auswahl', SYSTEMS.map(system => comparisonAddressActions(nr, system.key, data[system.key]?.addresses || [])), {cellClass: 'comparison-address-actions'})}
   `;
 
   if (visibleAddressGroups.length) {
-    html += visibleAddressGroups.map(group => {
-      const synchronizedDefaults = synchronizedAddressDefaults(group) || {};
-      return comparisonRow(
-        group.label,
-        SYSTEMS.map(system => comparisonAddressCell(
-          nr,
-          system.key,
-          group[system.key],
-          synchronizedDefaultActions(nr, group),
-          synchronizedDefaults,
-        )),
-        {
-          labelDetail: group.detail,
-          labelStatus: addressGroupShopwareIdStatus(group),
-          labelClass: 'comparison-address-label',
-          cellClass: 'comparison-address-cell',
-        },
-      );
-    }).join('');
+    html += renderContactGroups(nr, visibleAddressGroups);
     if (visibleGroupCount < addressGroups.length) {
       const remaining = addressGroups.length - visibleGroupCount;
       const nextCount = Math.min(ADDRESS_GROUP_PAGE_SIZE, remaining);
@@ -1606,192 +1075,17 @@ async function updateBridgeCustomerName(button) {
   }
 }
 
-async function updateShopwareMapping(button, action) {
-  const field = button.closest('.customer-number-field');
-  const input = field?.querySelector('input, textarea');
-  const erpNr = input?.dataset.erpNr;
-  const idKey = input?.dataset.idKey;
-  const idValue = input?.dataset.idValue;
-  const value = input?.value.trim().toLowerCase();
-  const raw = searchData[erpNr]?.django;
-  if (!erpNr || !idKey || !idValue || !raw) {
-    alert('Die lokale Zuordnung konnte nicht bestimmt werden. Bitte erneut suchen.');
-    return;
-  }
+{% include "admin/_customer_merge_assignment.js" %}
 
-  const localAddress = action === 'update_shopware_address_id'
-    ? (raw.addresses || []).find(address => String(address.id) === String(idValue))
-    : null;
-  const currentValue = localAddress ? (localAddress.api_id || '') : (raw.api_id || '');
-  if (value === currentValue.toLowerCase()) return;
-
-  const payload = {action, value, [idKey]: Number(idValue)};
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const resp = await fetch('/admin/customer-merge/api/update-ids/', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
-      body: JSON.stringify(payload),
-    });
-    const data = await resp.json();
-    if (!resp.ok || data.error) throw new Error(data.error || 'Shopware-Zuordnung konnte nicht gespeichert werden.');
-
-    if (localAddress) localAddress.api_id = data.new_api_id || value;
-    else raw.api_id = data.new_api_id || value;
-    renderRowCells(erpNr);
-    renderMergeSection();
-    showOrderAddressBackfillWarning(data);
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-    renderRowCells(erpNr);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function adoptShopwareCustomerId(erpNr, button) {
-  const source = searchData[erpNr]?.shopware;
-  const target = searchData[erpNr]?.django;
-  if (!source?.id || !target?.id) {
-    alert('SW6-Quelle oder GC-Bridge-Kunde fehlt. Bitte erneut suchen.');
-    return;
-  }
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const resp = await fetch('/admin/customer-merge/api/update-ids/', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
-      body: JSON.stringify({action: 'update_shopware_id', customer_id: target.id, value: source.id}),
-    });
-    const data = await resp.json();
-    if (!resp.ok || data.error) throw new Error(data.error || 'SW6-ID konnte nicht übernommen werden.');
-    target.api_id = data.new_api_id || source.id;
-    renderRowCells(erpNr);
-    renderMergeSection();
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-    renderRowCells(erpNr);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function saveMicrotechMapping(addressId, ansNr, aspNr) {
-  const resp = await fetch('/admin/customer-merge/api/update-ids/', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
-    body: JSON.stringify({
-      action: 'update_microtech_address_mapping',
-      address_id: Number(addressId),
-      ans_nr: Number(ansNr),
-      asp_nr: aspNr === '' ? null : Number(aspNr),
-    }),
-  });
-  const data = await resp.json();
-  if (!resp.ok || data.error) throw new Error(data.error || 'microtech-Zuordnung konnte nicht gespeichert werden.');
-  return data;
-}
-
-function showOrderAddressBackfillWarning(data) {
-  const backfill = data?.order_address_backfill;
-  if (!backfill) return;
-  if (backfill.error) {
-    alert('Adresse gespeichert. Bestelladressen konnten nicht automatisch abgeglichen werden. Bitte die Bestellliste prüfen.');
-    return;
-  }
-  const pending = [...new Set([...(backfill.errors || []), ...(backfill.unresolved || [])])];
-  if (pending.length) {
-    alert('Adresse gespeichert. Die Bestelladressen für ' + pending.join(', ') +
-      ' konnten nicht eindeutig abgeglichen werden. Bitte diese Bestellungen prüfen.');
-  }
-}
-
-function applyMicrotechMapping(erpNr, addressId, data) {
-  const local = searchData[erpNr]?.django?.addresses?.find(address => String(address.id) === String(addressId));
-  if (!local) return;
-  local.erp_ans_nr = data.ans_nr;
-  local.erp_asp_nr = data.asp_nr;
-  local.erp_ans_id = null;
-  local.erp_asp_id = null;
-  local.erp_combined_id = null;
-}
-
-async function updateMicrotechAddressMapping(button) {
-  const field = button.closest('.microtech-number-field');
-  const inputs = field?.querySelectorAll('input') || [];
-  const ansNr = inputs[0]?.value.trim();
-  const aspNr = inputs[1]?.value.trim();
-  const addressId = field?.dataset.addressId;
-  if (!addressId || ansNr === '') {
-    alert('Bitte mindestens eine AnsNr eingeben.');
-    return;
-  }
-  const erpNr = Object.entries(searchData).find(([, systems]) =>
-    systems.django?.addresses?.some(address => String(address.id) === String(addressId))
-  )?.[0];
-  if (!erpNr) {
-    alert('Die GC-Bridge-Adresse konnte nicht bestimmt werden. Bitte erneut suchen.');
-    return;
-  }
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const data = await saveMicrotechMapping(addressId, ansNr, aspNr);
-    applyMicrotechMapping(erpNr, addressId, data);
-    renderRowCells(erpNr);
-    showOrderAddressBackfillWarning(data);
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-    renderRowCells(erpNr);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function assignMicrotechMapping(select) {
-  const addressId = select.value;
-  const ansNr = select.dataset.ansNr;
-  const aspNr = select.dataset.aspNr;
-  if (!addressId) return;
-  const erpNr = Object.entries(searchData).find(([, systems]) =>
-    systems.django?.addresses?.some(address => String(address.id) === String(addressId))
-  )?.[0];
-  if (!erpNr || ansNr === '') {
-    alert('Die microtech-Zuordnung ist unvollständig. Bitte erneut suchen.');
-    return;
-  }
-  select.disabled = true;
-  try {
-    const data = await saveMicrotechMapping(addressId, ansNr, aspNr);
-    applyMicrotechMapping(erpNr, addressId, data);
-    renderRowCells(erpNr);
-    showOrderAddressBackfillWarning(data);
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-    renderRowCells(erpNr);
-  } finally {
-    select.disabled = false;
-  }
-}
-
-async function refetchRow(oldNr, newNr) {
-  const previousShopware = searchData[oldNr]?.shopware;
+async function refetchRow(oldNr, newNr, {reloadShopware = false} = {}) {
+  const previousShopware = reloadShopware ? null : searchData[oldNr]?.shopware;
   if (oldNr !== newNr) {
     delete searchData[oldNr];
     const idx = searchErps.indexOf(oldNr);
     if (idx >= 0) searchErps[idx] = newNr;
   }
-  // Retain the SW6 entity while refreshing Django.  A locally linked customer
-  // may have a different ERP number, so the Django lookup uses this SW6 ID as
-  // its fallback identifier.
+  // Keep the SW6 id for a local renumbering. When a remote address or its
+  // default changed, discard the cached SW6 roles as well.
   searchData[newNr] = previousShopware ? {shopware: previousShopware} : {};
   initializeRowStates([newNr], { microtechState: 'loading' });
   if (previousShopware) setCellState(newNr, 'shopware', 'found');
@@ -1851,35 +1145,7 @@ async function adoptDjangoAddress(erpNr, djangoAddressId, button) {
     });
     const data = await response.json();
     if (!response.ok || data.error) throw new Error(data.error || 'Die Adresse konnte nicht übernommen werden.');
-    await refetchRow(erpNr, erpNr);
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function setSynchronizedAddressDefault(erpNr, djangoAddressId, role, button) {
-  if (button.dataset.defaultCurrent === 'true') return;
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const response = await fetch('/admin/customer-merge/api/set-address-default/', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF},
-      body: JSON.stringify({
-        erp_nr: erpNr,
-        django_address_id: djangoAddressId,
-        role,
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) {
-      throw new Error(data.error || 'Die Standardadresse konnte nicht gesetzt werden.');
-    }
-    await refetchRow(erpNr, erpNr);
+    await refetchRow(erpNr, erpNr, {reloadShopware: true});
   } catch (error) {
     alert('Fehler: ' + error.message);
   } finally {
@@ -1916,59 +1182,63 @@ function renderRowCells(nr) {
 }
 
 /* ── Address checkboxes & delete ──────────────────────── */
-function toggleAllAddr(masterCb, groupId) {
-  document.querySelectorAll(`.addr-cb-${groupId}`).forEach(cb => { cb.checked = masterCb.checked; });
+function toggleAddr(checkbox, erpNr, sysKey) {
+  const selected = addressSelection(erpNr, sysKey);
+  if (checkbox.checked) selected.add(checkbox.value);
+  else selected.delete(checkbox.value);
+  renderRowCells(erpNr);
 }
-
+function toggleAllAddr(masterCb, erpNr, sysKey) {
+  const selected = addressSelection(erpNr, sysKey);
+  selected.clear();
+  if (masterCb.checked) availableAddressIds(erpNr, sysKey).forEach(id => selected.add(id));
+  renderRowCells(erpNr);
+}
 async function deleteSelectedAddresses(erpNr, groupId, sysKey = 'django') {
-  const checked = [...document.querySelectorAll(`.addr-cb-${groupId}:checked`)];
-  if (!checked.length) { alert('Keine Adressen ausgewaehlt.'); return; }
-  const ids = checked.map(cb => cb.value);
+  if (sysKey !== 'shopware' && sysKey !== 'django') return;
+  const selected = addressSelection(erpNr, sysKey);
+  const available = new Set(availableAddressIds(erpNr, sysKey));
+  const ids = [...selected].filter(id => available.has(id));
+  if (!ids.length) { alert('Keine Adressen ausgewählt.'); return; }
   const isShopware = sysKey === 'shopware';
+  const selectedDefaults = (comparisonData(erpNr, sysKey)?.addresses || [])
+    .filter(address => address.isShipping || address.isBilling)
+    .map(address => addressChoiceId(sysKey, address))
+    .filter(id => selected.has(id));
+  if (selectedDefaults.length) {
+    alert(`Standardadresse ${selectedDefaults.join(', ')} ist markiert. Bitte abwählen oder zuerst eine andere Standardadresse setzen.`);
+    return;
+  }
   const shopwareCustomerId = isShopware ? searchData[erpNr]?.shopware?.id : '';
   if (isShopware && !shopwareCustomerId) {
     alert('Die Shopware-Kunden-ID fehlt. Bitte die Suche erneut ausführen.');
     return;
   }
-  console.log(`[DELETE] ${ids.length} Adresse(n) ausgewaehlt:`, ids, `fuer Kunde ${erpNr}`);
   const target = isShopware ? 'in Shopware' : 'in GC-Bridge';
-  if (!confirm(`${ids.length} Adresse(n) unwiderruflich ${target} loeschen?`)) return;
-
+  if (!confirm(`${ids.length} Adresse(n) unwiderruflich ${target} löschen?`)) return;
   const btn = document.getElementById(`del-btn-${groupId}`);
-  if (btn) { btn.disabled = true; btn.innerHTML = `${spinner()} Loesche...`; }
-
+  if (btn) { btn.disabled = true; btn.innerHTML = `${spinner()} Lösche...`; }
   const url = isShopware
     ? '/admin/customer-merge/api/delete-shopware-addresses/'
     : '/admin/customer-merge/api/delete-addresses/';
   const payload = isShopware
-    ? { customer_id: shopwareCustomerId, address_ids: ids }
-    : { address_ids: ids.map(id => parseInt(id, 10)) };
-  console.log(`[DELETE] Sende Request an ${url} ...`);
-  const t0 = performance.now();
+    ? {customer_id: shopwareCustomerId, address_ids: ids}
+    : {erp_nr: erpNr, address_ids: ids.map(Number)};
   try {
     const resp = await fetch(url, {
       method: 'POST',
       headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
       body: JSON.stringify(payload),
     });
-    const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
-    console.log(`[DELETE] Response: ${resp.status} ${resp.statusText} (${elapsed}s)`);
     const data = await resp.json();
-    console.log(`[DELETE] Response-Body:`, data);
-    if (data.error) { alert('Fehler: ' + data.error); return; }
-    if (data.errors && data.errors.length) {
-      alert('Teilweise Fehler:\n' + data.errors.join('\n'));
-    }
-    console.log(`[DELETE] Erfolgreich: ${data.deleted} Adressen geloescht. Lade Zeile neu...`);
-    // Re-fetch all cells after the selected system's addresses changed.
-    await refetchRow(erpNr, erpNr);
-    console.log(`[DELETE] Zeile neu geladen.`);
-  } catch(e) {
-    const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
-    console.error(`[DELETE] Fehler nach ${elapsed}s:`, e);
-    alert('Fehler: ' + e.message);
+    if (data.deleted) selected.clear();
+    if (!resp.ok || data.error) alert('Fehler: ' + (data.error || 'Löschen fehlgeschlagen.'));
+    else if (data.errors?.length) alert('Teilweise Fehler:\n' + data.errors.join('\n'));
+    await refetchRow(erpNr, erpNr, {reloadShopware: isShopware});
+  } catch (error) {
+    alert('Fehler: ' + error.message);
   } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = `<span class="material-symbols-outlined" style="font-size:12px">delete</span> Markierte loeschen`; }
+    if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:12px">delete</span> Markierte löschen'; }
   }
 }
 

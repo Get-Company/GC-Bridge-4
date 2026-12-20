@@ -29,6 +29,7 @@ _SALUTATION_FEMALE_VALUES = {
 }
 _SALUTATION_MALE_VALUES = {
     "herr",
+    "herrn",
     "hr",
     "mr",
     "mister",
@@ -126,45 +127,32 @@ class CustomerWebshopMappingService(BaseService):
         return bool(cls.company_name_for_address(address=address))
 
     @classmethod
-    def company_name_for_address(cls, *, address: Address) -> str:
-        """Find the business name in either Shopware or Microtech address layout.
+    def company_name(cls, *, address: Address) -> str:
+        """Resolve Shopware's company/legacy name1 and Büro+'s Firma/Na2 layout."""
+        name1 = cls._to_text(getattr(address, "name1", ""))
+        first = cls._to_text(getattr(address, "first_name", ""))
+        last = cls._to_text(getattr(address, "last_name", ""))
+        title = cls._to_text(getattr(address, "title", ""))
+        person = f"{first} {last}".strip()
+        excluded = {"", "firma", title.casefold(), person.casefold(), f"{title} {person}".strip().casefold()}
+        company = cls._to_text(getattr(address, "company", ""))
+        is_marker = name1.casefold() == "firma" or company.casefold() == "firma"
+        candidates = [company, name1]
+        if is_marker:
+            candidates.append(cls._to_text(getattr(address, "name2", "")))
+        for value in candidates:
+            if " ".join(value.split()).casefold() not in excluded and not cls.translate_salutation_to_de(value):
+                return value
+        # A separate private delivery address can belong to a company account.
+        # Only use the customer's company to complete an explicit company marker.
+        if is_marker:
+            fallback = cls._customer_company_name(address)
+            if fallback.casefold() not in excluded and not cls.translate_salutation_to_de(fallback):
+                return fallback
+        return ""
 
-        Shopware imports can keep the business in ``name1``. A Microtech
-        address imported back into the Bridge instead uses ``name1='Firma'``
-        and stores the business in ``name2``. The latter must not be mistaken
-        for the contact person's name when both ``company`` fields are empty.
-        A literal ``company='Firma'`` is a type marker, not a business name.
-        """
-        explicit_company = cls._to_text(address.company)
-        if explicit_company and explicit_company.casefold() != "firma":
-            return explicit_company
-
-        company_candidate = cls._to_text(address.name1)
-        if company_candidate.casefold() == "firma":
-            name2 = cls._to_text(address.name2)
-            full_name = " ".join(
-                value for value in (
-                    cls._to_text(address.first_name), cls._to_text(address.last_name),
-                ) if value
-            )
-            if name2 and name2.casefold() not in {"firma", full_name.casefold()}:
-                return name2
-            return cls._customer_company_name(address)
-        if not company_candidate:
-            return cls._customer_company_name(address) if explicit_company else ""
-        if cls.translate_salutation_to_de(company_candidate):
-            return cls._customer_company_name(address) if explicit_company else ""
-        if company_candidate.casefold() == cls._to_text(address.title).casefold():
-            return cls._customer_company_name(address) if explicit_company else ""
-
-        full_name = " ".join(
-            value
-            for value in (cls._to_text(address.first_name), cls._to_text(address.last_name))
-            if value
-        )
-        if full_name and company_candidate.casefold() == full_name.casefold():
-            return cls._customer_company_name(address) if explicit_company else ""
-        return company_candidate
+    # The deployed address rule resolver uses this name.
+    company_name_for_address = company_name
 
     @classmethod
     def _customer_company_name(cls, address: Address) -> str:

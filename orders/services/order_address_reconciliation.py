@@ -328,18 +328,27 @@ class OrderAddressReconciliationService(BaseService):
         **_kwargs: Any,
     ) -> None:
         update_fields: list[str] = []
+        # Contact numbers and local Microtech IDs are scoped to one address.
+        # A postal-only reassignment must never carry an old AnsPnr across.
+        changed_target = address.erp_nr != address_number or address.erp_ans_nr != address_sub_number
+        changed_contact = contact_number is not None and address.erp_asp_nr != contact_number
+        if changed_target or changed_contact:
+            clear_fields = ["erp_combined_id", "erp_asp_id"]
+            if changed_target:
+                clear_fields.append("erp_ans_id")
+            for field in clear_fields:
+                if getattr(address, field) is not None:
+                    setattr(address, field, None)
+                    update_fields.append(field)
         if address.erp_nr != address_number:
             address.erp_nr = address_number
             update_fields.append("erp_nr")
         if address.erp_ans_nr != address_sub_number:
             address.erp_ans_nr = address_sub_number
             update_fields.append("erp_ans_nr")
-        if contact_number is not None and address.erp_asp_nr != contact_number:
+        if (changed_target or changed_contact) and address.erp_asp_nr != contact_number:
             address.erp_asp_nr = contact_number
             update_fields.append("erp_asp_nr")
-        if contact_number is not None and address.erp_asp_id != contact_number:
-            address.erp_asp_id = contact_number
-            update_fields.append("erp_asp_id")
         if update_fields:
             address.save(update_fields=(*update_fields, "updated_at"))
 

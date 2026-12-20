@@ -81,13 +81,13 @@ class DefaultAddressVerificationTest(TestCase):
             service._apply_result(
                 workflow,
                 "verify_default_addresses",
-                {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 3}},
+                {"customer": {"customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 3}},
             )
         with self.assertRaisesMessage(ValueError, "isDefaultBilling nicht eindeutig"):
             service._apply_result(
                 workflow,
                 "verify_default_addresses",
-                {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
+                {"customer": {"customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
                               "addresses": [
                                   {"addressSubNumber": 3, "isDefaultShipping": True,
                                    "isDefaultBilling": True, "contacts": [
@@ -100,7 +100,7 @@ class DefaultAddressVerificationTest(TestCase):
         service._apply_result(
             workflow,
             "verify_default_addresses",
-            {"customer": {"defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
+            {"customer": {"customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
                           "addresses": [
                               {"addressSubNumber": 3, "isDefaultShipping": True,
                                "isDefaultBilling": False, "contacts": [
@@ -122,7 +122,7 @@ class DefaultAddressVerificationTest(TestCase):
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         service = OrderSyncWorkflowService()
         result = {"customer": {
-            "defaultShippingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0,
             "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
@@ -168,7 +168,7 @@ class DefaultAddressVerificationTest(TestCase):
             context={"workflow_id": workflow.pk, "step": "verify_default_addresses",
                      "address_mappings": OrderSyncWorkflowService()._address_mappings(workflow)},
             result_payload={"customer": {
-                "defaultShippingAddressNumber": 0,
+                "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0,
                 "defaultBillingAddressNumber": 0,
                 "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                                "isDefaultBilling": True, "contacts": [
@@ -195,7 +195,7 @@ class DefaultAddressVerificationTest(TestCase):
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
 
         OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", {
-            "customer": {"defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customer": {"customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
                          "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                                         "isDefaultBilling": True, "contacts": [
                              {"contactNumber": 1, "isDefault": True},
@@ -221,7 +221,7 @@ class DefaultAddressVerificationTest(TestCase):
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         service = OrderSyncWorkflowService()
         snapshot = {"customer": {
-            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
                 {"contactNumber": 1, "isDefault": True},
@@ -231,22 +231,25 @@ class DefaultAddressVerificationTest(TestCase):
         }}
         service._apply_result(workflow, "verify_default_addresses", snapshot)
         self.assertEqual(workflow.state["pending_contact_repairs"], [
+            {"address_sub_number": 0, "contact_number": 1, "is_default": False},
             {"address_sub_number": 0, "contact_number": 2, "is_default": False},
+            {"address_sub_number": 0, "contact_number": 1, "is_default": True},
         ])
 
         with patch("orders.services.order_sync_workflow.MicrotechGraphQLClientService"), patch(
             "orders.services.order_sync_workflow.MicrotechJobSentinelService.submit_wrapper_job"
         ) as submit:
             submit.return_value = MagicMock(pk=1)
-            service.submit_step(workflow, "repair_default_contacts")
-            payload = submit.call_args.kwargs["request_payload"]
-            self.assertEqual(payload["contactNumber"], 2)
-            self.assertEqual(payload["input"], {"isDefault": False})
-        service._apply_result(
-            workflow, "repair_default_contacts", {},
-            job=MagicMock(context={"address_mappings": service._address_mappings(workflow)},
-                          request_payload=payload),
-        )
+            for number, flag in ((1, False), (2, False), (1, True)):
+                service.submit_step(workflow, "repair_default_contacts")
+                payload = submit.call_args.kwargs["request_payload"]
+                self.assertEqual(payload["contactNumber"], number)
+                self.assertEqual(payload["input"], {"isDefault": flag})
+                service._apply_result(
+                    workflow, "repair_default_contacts", {},
+                    job=MagicMock(context={"address_mappings": service._address_mappings(workflow)},
+                                  request_payload=payload),
+                )
         self.assertEqual(workflow.state["pending_contact_repairs"], [])
         self.assertTrue(service._is_step_applicable(workflow, "verify_repaired_contacts"))
         snapshot["customer"]["addresses"][0]["contacts"][1]["isDefault"] = False
@@ -305,7 +308,7 @@ class DefaultAddressVerificationTest(TestCase):
                       "billing_same_as_shipping": False, "billing_contact_same_as_shipping": False})
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         result = {"customer": {
-            "defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 3, "defaultBillingAddressNumber": 1,
             "addresses": [
                 {"addressSubNumber": 3, "isDefaultShipping": True, "isDefaultBilling": False,
                  "contacts": [{"contactNumber": 7, "isDefault": False},
@@ -318,7 +321,9 @@ class DefaultAddressVerificationTest(TestCase):
 
         OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
         self.assertEqual(workflow.state["pending_contact_repairs"], [
+            {"address_sub_number": 1, "contact_number": 4, "is_default": False},
             {"address_sub_number": 1, "contact_number": 5, "is_default": False},
+            {"address_sub_number": 1, "contact_number": 4, "is_default": True},
             {"address_sub_number": 3, "contact_number": 8, "is_default": False},
             {"address_sub_number": 3, "contact_number": 7, "is_default": True},
         ])
@@ -328,12 +333,13 @@ class DefaultAddressVerificationTest(TestCase):
         Address.objects.filter(pk=order.shipping_address_id).update(erp_ans_nr=0, erp_asp_nr=1)
         Address.objects.filter(pk=order.billing_address_id).update(erp_ans_nr=0, erp_asp_nr=2)
         order = Order.objects.get(pk=order.pk)
-        state = OrderSyncWorkflowService()._initial_workflow_state(order)
-        state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0,
-                      "billing_contact_same_as_shipping": False})
+        with self.assertRaisesMessage(ValueError, "Standard-Ansprechpartner"):
+            OrderSyncWorkflowService()._initial_workflow_state(order)
+        # A workflow persisted before the early guard must also stop at readback.
+        state = {"shipping_ans_nr": 0, "billing_ans_nr": 0, "billing_contact_same_as_shipping": False}
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         result = {"customer": {
-            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
                 {"contactNumber": 1, "isDefault": True},
@@ -353,13 +359,13 @@ class DefaultAddressVerificationTest(TestCase):
         state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         result = {"customer": {
-            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
                 {"contactNumber": 2, "isDefault": True},
             ]}],
         }}
-        with self.assertRaisesMessage(ValueError, "existiert an Microtech-Anschrift 0 nicht eindeutig"):
+        with self.assertRaisesMessage(ValueError, "fehlt an Microtech-Anschrift 0"):
             OrderSyncWorkflowService()._apply_result(workflow, "verify_default_addresses", result)
 
     def test_multiple_defaults_without_selected_contact_are_ambiguous(self):
@@ -372,7 +378,7 @@ class DefaultAddressVerificationTest(TestCase):
         state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         result = {"customer": {
-            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
                 {"contactNumber": 1, "isDefault": True},
@@ -392,7 +398,7 @@ class DefaultAddressVerificationTest(TestCase):
         state.update({"shipping_ans_nr": 0, "billing_ans_nr": 0})
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         result = {"customer": {
-            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
                 {"contactNumber": 2, "isDefault": True},
@@ -414,7 +420,7 @@ class DefaultAddressVerificationTest(TestCase):
                       "contact_repair_required": True, "pending_contact_repairs": []})
         workflow = MicrotechOrderSyncWorkflow.objects.create(order=order, state=state)
         result = {"customer": {
-            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "customerNumber": order.customer.erp_nr, "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
             "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True,
                            "isDefaultBilling": True, "contacts": [
                 {"contactNumber": 1, "isDefault": True},
@@ -1002,7 +1008,7 @@ class AdvanceHandlerTest(TestCase):
         order.shipping_address.refresh_from_db()
         self.assertEqual(order.shipping_address.erp_ans_nr, 12)
         self.assertEqual(order.shipping_address.erp_asp_nr, 3)
-        self.assertEqual(order.shipping_address.erp_asp_id, 3)
+        self.assertIsNone(order.shipping_address.erp_asp_id)
 
     def test_contact_mutation_without_number_fails_instead_of_succeeding(self):
         order = make_order()
@@ -1045,7 +1051,7 @@ class AdvanceHandlerTest(TestCase):
         order.shipping_address.refresh_from_db()
         self.assertEqual(order.shipping_address.erp_ans_nr, 0)
         self.assertEqual(order.shipping_address.erp_asp_nr, 0)
-        self.assertEqual(order.shipping_address.erp_asp_id, 0)
+        self.assertIsNone(order.shipping_address.erp_asp_id)
 
     def test_apply_contact_result_reads_nested_customer_contacts(self):
         order = make_order()

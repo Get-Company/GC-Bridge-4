@@ -1,4 +1,4 @@
-from django.test import SimpleTestCase
+from django.test import TestCase
 from unittest.mock import patch
 
 from customer.models import Address, Customer
@@ -6,7 +6,7 @@ from customer.services.customer_upsert_microtech import CustomerUpsertMicrotechS
 from customer.services.webshop_mapping import CustomerWebshopMappingService
 
 
-class MicrotechCustomerTaxRuleTest(SimpleTestCase):
+class MicrotechCustomerTaxRuleTest(TestCase):
     def test_partial_mapping_keeps_unmapped_postal_and_contact_fields(self):
         customer = Customer(erp_nr="13138", email="invoice@example.test")
         address = Address(

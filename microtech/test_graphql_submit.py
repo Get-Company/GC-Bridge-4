@@ -41,6 +41,44 @@ class SubmitMutationTest(SimpleTestCase):
         self.assertEqual(job_id, "job-123")
         self.assertEqual(mock_mutation.call_args.args[1], "createPostalAddress")
 
+    @patch.object(MicrotechGraphQLClientService, "execute")
+    def test_submit_contact_update_keeps_zero_ids_and_sends_a_boolean(self, mock_execute):
+        mock_execute.return_value = {"updateContactPerson": self._accepted()}
+        client = MicrotechGraphQLClientService.__new__(MicrotechGraphQLClientService)
+        input_data = {"isDefault": "False", "firstName": "Ada"}
+
+        client.submit_update_contact_person(100012, 0, 0, input_data)
+
+        variables = mock_execute.call_args.args[1]
+        self.assertEqual(variables["addressSubNumber"], 0)
+        self.assertEqual(variables["contactNumber"], 0)
+        self.assertIs(variables["input"]["isDefault"], False)
+        self.assertEqual(variables["input"]["firstName"], "Ada")
+        self.assertEqual(input_data["isDefault"], "False")
+
+    @patch.object(MicrotechGraphQLClientService, "_poll_customer_job")
+    @patch.object(MicrotechGraphQLClientService, "execute")
+    def test_postal_update_preserves_zero_and_converts_rule_values(self, mock_execute, mock_poll):
+        mock_execute.return_value = {"updatePostalAddress": self._accepted()}
+        client = MicrotechGraphQLClientService.__new__(MicrotechGraphQLClientService)
+
+        client.update_postal_address(100012, 0, {"isDefaultShipping": "ja", "isDefaultBilling": "0"})
+
+        variables = mock_execute.call_args.args[1]
+        self.assertEqual(variables["addressSubNumber"], 0)
+        self.assertIs(variables["input"]["isDefaultShipping"], True)
+        self.assertIs(variables["input"]["isDefaultBilling"], False)
+        mock_poll.assert_called_once()
+
+    @patch.object(MicrotechGraphQLClientService, "execute")
+    def test_invalid_default_flag_does_not_clear_a_contact(self, mock_execute):
+        client = MicrotechGraphQLClientService.__new__(MicrotechGraphQLClientService)
+
+        with self.assertRaisesRegex(ValueError, "isDefault"):
+            client.submit_create_contact_person(100012, 0, {"isDefault": "unbekannt"})
+
+        mock_execute.assert_not_called()
+
     @patch.object(MicrotechGraphQLClientService, "_mutation_with_job")
     def test_submit_upsert_customer_uses_upsert_field(self, mock_mutation):
         mock_mutation.return_value = self._accepted()
@@ -140,6 +178,26 @@ class SubmitMutationTest(SimpleTestCase):
 
         self.assertEqual(result["postalAddress"]["addressSubNumber"], 7)
         mock_postal.assert_called_once_with("job-123")
+
+    @patch.object(MicrotechGraphQLClientService, "execute")
+    def test_postal_results_request_company_and_contact_details_in_all_queries(self, mock_execute):
+        client = MicrotechGraphQLClientService.__new__(MicrotechGraphQLClientService)
+        for read, fields in (
+            (client.postal_address_job, ("postalAddress",)),
+            (client.customer_job, ("addresses", "postalAddress")),
+            (client.customer_search_job, ("addresses",)),
+        ):
+            read("job-123")
+            query = " ".join(mock_execute.call_args.args[0].split())
+            for field in fields:
+                with self.subTest(method=read.__name__, field=field):
+                    postal = query.split(field + " {", 1)[1].split("}", 1)[0]
+                    address_fields, contact_fields = postal.split("contacts {")
+                    self.assertTrue({"name1", "name2", "name3", "department"} <= set(address_fields.split()))
+                    self.assertTrue({
+                        "addressNumber", "addressSubNumber", "contactNumber", "isDefault",
+                        "salutation", "firstName", "lastName", "displayName", "department", "email", "phone",
+                    } <= set(contact_fields.split()))
 
     @patch.object(MicrotechGraphQLClientService, "execute")
     def test_customer_status_query_does_not_request_address_tree(self, mock_execute):

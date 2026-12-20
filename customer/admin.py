@@ -12,6 +12,7 @@ from unfold.decorators import action
 from unfold.enums import ActionVariant
 
 from core.admin import BaseAdmin, BaseTabularInline
+from customer.forms import AddressAdminForm, CustomerAdminForm
 from customer.models import Address, Customer
 from customer.services import CustomerSyncService, CustomerUpsertMicrotechService
 from microtech.services import microtech_connection
@@ -37,6 +38,7 @@ class AddressInline(BaseTabularInline):
 
 @admin.register(Customer)
 class CustomerAdmin(BaseAdmin):
+    form = CustomerAdminForm
     list_display = ("erp_nr", "name", "email", "is_gross", "created_at")
     search_fields = ("erp_nr", "name", "email")
     list_filter = [
@@ -164,6 +166,7 @@ class CustomerAdmin(BaseAdmin):
 
 @admin.register(Address)
 class AddressAdmin(BaseAdmin):
+    form = AddressAdminForm
     list_display = ("customer", "erp_ans_id", "name1", "city", "is_invoice", "is_shipping", "created_at")
     search_fields = ("customer__erp_nr", "name1", "name2", "street", "postal_code", "city")
     list_filter = [

@@ -22,6 +22,16 @@ def identical_addresses(left, right):
             and all(clean(left.get(k)) == clean(right.get(k)) for k in BUSINESS_FIELDS))
 
 
+def contact_label(fields):
+    name = ' '.join(str(fields.get(key) or '').strip() for key in ('firstName', 'lastName')).strip()
+    return f"{name or 'Ohne Namen'} (AnspNr {fields['contactNumber']})"
+
+
+def matching_person(local, contact):
+    return all(clean(local.get(a)) and clean(local.get(a)) == clean(contact.get(b))
+               for a, b in [('first_name', 'firstName'), ('last_name', 'lastName')])
+
+
 class AddressRecommendationService(BaseService):
     """Suggest only unambiguous existing matches, without reading or writing I/O."""
 
@@ -74,7 +84,9 @@ class AddressRecommendationService(BaseService):
                 current_mt = next((r for r in records if r['system']=='mt' and r['kind']=='address' and r['number']==number and r['fields'].get('addressSubNumber')==f.get('erp_ans_nr')), None)
                 current_matches = current_mt and all(clean(f.get(a)) == clean(current_mt['fields'].get(b))
                     for a,b in [('street','street'),('postal_code','zipCode'),('city','city')])
-                if not current_matches:
+                if not current_matches or (f.get('erp_asp_nr') is None and any(
+                    r['kind'] == 'contact' and r['parent'] == current_mt['ref'] for r in records
+                )):
                     matches = [r for r in records if r['system'] == 'mt' and r['kind'] == 'address' and r['number'] == number
                         and all(clean(f.get(a)) == clean(r['fields'].get(b)) and clean(f.get(a))
                                 for a, b in [('street','street'),('postal_code','zipCode'),('city','city')])
@@ -84,8 +96,7 @@ class AddressRecommendationService(BaseService):
                     if len(matches) == 1:
                         mt = matches[0]
                         contacts = [r for r in records if r['kind'] == 'contact' and r['parent'] == mt['ref']]
-                        person = [r for r in contacts if all(clean(f.get(a)) and clean(f.get(a)) == clean(r['fields'].get(b))
-                                  for a,b in [('first_name','firstName'),('last_name','lastName')])]
+                        person = [r for r in contacts if matching_person(f, r['fields'])]
                         source = person[0] if len(person) == 1 else mt if not contacts else None
                         if source:
                             ans, asp = mt['fields']['addressSubNumber'], source['fields'].get('contactNumber')
@@ -93,12 +104,28 @@ class AddressRecommendationService(BaseService):
                             if all(identical_addresses(f, r['fields']) for r in collisions):
                                 f.update(erp_ans_nr=ans, erp_asp_nr=asp)
                                 add('link_microtech_address', source, address, 'Passende vorhandene Microtech-Anschrift und Person zuordnen.')
-                for role, swfield, djfield, mtfield in [('set_billing','defaultBillingAddressId','is_invoice','isDefaultBilling'),('set_shipping','defaultShippingAddressId','is_shipping','isDefaultShipping')]:
-                    if shop['fields']['id'] != customer['fields'].get(swfield) or f.get('erp_ans_nr') is None:
+                if not is_standard or f.get('erp_ans_nr') is None:
+                    continue
+                mt = next((r for r in records if r['system'] == 'mt' and r['kind'] == 'address' and r['number'] == number and r['fields'].get('addressSubNumber') == f['erp_ans_nr']), None)
+                if not mt or not all(clean(f.get(a)) == clean(mt['fields'].get(b))
+                                     for a,b in [('street','street'),('postal_code','zipCode'),('city','city')]):
+                    continue
+                contacts = [r['fields'] for r in records if r['kind'] == 'contact' and r['parent'] == mt['ref']]
+                selected = [c for c in contacts if c.get('contactNumber') == f.get('erp_asp_nr')]
+                if contacts or f.get('erp_asp_nr') is not None:
+                    if len(selected) != 1 or f.get('erp_asp_nr') is None or not matching_person(f, selected[0]):
                         continue
-                    mt = next((r for r in records if r['system'] == 'mt' and r['kind'] == 'address' and r['number'] == number and r['fields'].get('addressSubNumber') == f['erp_ans_nr']), None)
-                    if mt and all(clean(f.get(a)) == clean(mt['fields'].get(b)) for a,b in [('street','street'),('postal_code','zipCode'),('city','city')]) and (not f.get(djfield) or not mt['fields'].get(mtfield)):
-                        add(role, address, local, 'Rechnungs-/Lieferauswahl aus Shopware nach GC-Bridge und Microtech übernehmen.')
+                old = [c for c in contacts if c.get('isDefault') is True]
+                change_contact = bool(selected and old != selected)
+                for role, swfield, djfield, mtfield in [('set_billing','defaultBillingAddressId','is_invoice','isDefaultBilling'),('set_shipping','defaultShippingAddressId','is_shipping','isDefaultShipping')]:
+                    if shop['fields']['id'] != customer['fields'].get(swfield):
+                        continue
+                    if change_contact or not f.get(djfield) or not mt['fields'].get(mtfield):
+                        reason = ('Standard-Ansprechpartner in Büro+ auf ' + contact_label(selected[0]) + ' setzen.'
+                                  if change_contact else 'Rechnungs-/Lieferauswahl aus Shopware nach GC-Bridge und Microtech übernehmen.')
+                        add(role, address, local, reason)
         if not operations or len(operations) > 24:
             return []
+        # A role change validates both Shopware defaults, so link both first.
+        operations.sort(key=lambda operation: operation['kind'].startswith('set_'))
         return [dict(title='Shopware-Zuordnungen übernehmen', reason='', certainty='clear', questions=[], evidence=evidence, operations=operations)]

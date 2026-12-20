@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -67,6 +68,16 @@ def _to_int(value: Any) -> int | None:
         return None
 
 
+def _inventory_number(value: Any) -> int | None:
+    """Do not coerce malformed GraphQL identities (e.g. True or 0.5) to contact 1 or 0."""
+    if value is None:
+        return None
+    text = _to_str(value)
+    if not text.isascii() or not text.isdigit():
+        raise ValueError("Microtech lieferte eine ungültige Zuordnungsnummer.")
+    return int(text)
+
+
 def is_new_bridge_customer_number(value: Any) -> bool:
     """Bridge numbers from 900000 are provisional, not Microtech AdrNr values."""
     number_text = _to_str(value)
@@ -91,6 +102,7 @@ class UpsertResult:
     is_new_customer: bool = False
     shopware_updated: bool = False
     known_address_sub_numbers: set[int] | None = None
+    verified_customer: dict[str, Any] | None = None
 
 
 class CustomerUpsertMicrotechService(BaseService):
@@ -182,77 +194,99 @@ class CustomerUpsertMicrotechService(BaseService):
         # caller's perspective.
         from microtech.rule_engine.dispatch import ensure_customer_scope_email_targets_are_distinct_with_mode
 
+        shared_postal_record = self._same_address(shipping, billing)
         ensure_customer_scope_email_targets_are_distinct_with_mode(
             customer=customer,
             shipping_address=shipping,
             billing_address=billing,
-            same_address=self._same_address(shipping, billing),
+            same_address=shared_postal_record,
         )
-        shipping_sub_number = _to_int(shipping.erp_ans_nr)
-        billing_sub_number = _to_int(billing.erp_ans_nr)
-        shared_postal_record = self._same_address(shipping, billing)
-        shipping_contact_number = _to_int(shipping.erp_asp_nr)
-        billing_contact_number = _to_int(billing.erp_asp_nr)
-        if shared_postal_record and shipping is not billing and shipping_contact_number != billing_contact_number:
+        if (
+            shipping.erp_ans_nr is not None
+            and _to_int(shipping.erp_ans_nr) == _to_int(billing.erp_ans_nr)
+            and not shared_postal_record
+        ):
             raise ValueError(
-                "Liefer- und Rechnungsadresse zeigen auf dieselbe microtech-Anschrift, "
-                "aber auf unterschiedliche Ansprechpartner. microtech kann dort nur einen "
-                "Standard-Ansprechpartner führen. Bitte die Zuordnung prüfen."
+                "Unterschiedliche Liefer- und Rechnungsanschriften dürfen nicht dieselbe "
+                "Microtech-AnsNr verwenden."
+            )
+        if (
+            shared_postal_record
+            and _to_int(shipping.erp_asp_nr) is not None
+            and _to_int(billing.erp_asp_nr) is not None
+            and _to_int(shipping.erp_asp_nr) != _to_int(billing.erp_asp_nr)
+        ):
+            raise ValueError(
+                "Liefer- und Rechnungsanschrift verwenden unterschiedliche Ansprechpartner. "
+                "Eine Microtech-Anschrift kann nur einen Standard-Ansprechpartner haben."
             )
 
+        address_number = _to_int(erp_nr)
+        if address_number is None:
+            raise ValueError(f"Customer.erp_nr '{erp_nr}' is not a numeric Microtech address number.")
+        for address in (shipping, billing):
+            if address.erp_nr is not None and address.erp_nr != address_number and address.erp_ans_nr is not None:
+                raise ValueError("Die Microtech-Anschrift gehört zu einer anderen Kundennummer. Bitte neu zuordnen.")
+            if address.erp_asp_nr is not None and address.erp_ans_nr is None:
+                raise ValueError("Ein Ansprechpartner benötigt eine zugeordnete Microtech-Anschrift.")
+        # A shared pair can have just one Shopware row with a complete mapping.
+        mapped = shipping
+        if shared_postal_record and (
+            shipping.erp_ans_nr is None or (shipping.erp_asp_nr is None and billing.erp_asp_nr is not None)
+        ):
+            mapped = billing
+        try:
+            existing_customer = self._customer_from_result(client.request_customer(erp_nr))
+        except GraphQLMicrotechError as exc:
+            if not self._looks_like_not_found_error(str(exc)):
+                raise
+            existing_customer = {}
+        is_new_customer = not existing_customer.get("customerNumber")
+        prior_address_numbers = (
+            set() if is_new_customer else self._validate_customer_inventory(existing_customer, address_number)
+        )
+        for address in (mapped, billing):
+            if address.erp_ans_nr in prior_address_numbers and address.erp_asp_nr is not None:
+                # Check the selection before changing even the customer master.
+                self.contact_default_changes(existing_customer, address.erp_ans_nr, address.erp_asp_nr)
         input_data = self._build_customer_input(
             customer=customer,
             address=shipping,
             billing_address=billing,
             input_overrides=input_overrides,
+            include_postal_data=is_new_customer or mapped.erp_ans_nr is None,
         )
-        is_new_customer = False
-        existing_customer: dict[str, Any] = {}
-        prior_address_numbers: set[int] | None = None
-        try:
-            result = client.request_customer(erp_nr)
-            existing_customer = self._customer_from_result(result)
-            prior_address_numbers = self._address_sub_numbers_from_customer(existing_customer)
-        except GraphQLMicrotechError as exc:
-            if not self._looks_like_not_found_error(str(exc)):
-                raise
-            is_new_customer = True
-            prior_address_numbers = set()
+        if is_new_customer:
             client.create_customer(erp_nr, input_data)
         else:
-            if existing_customer.get("customerNumber"):
-                client.update_customer(erp_nr, input_data)
-            else:
-                is_new_customer = True
-                prior_address_numbers = set()
-                client.create_customer(erp_nr, input_data)
+            client.update_customer(erp_nr, input_data)
 
-        address_number = _to_int(erp_nr)
-        if address_number is None:
-            raise ValueError(f"Customer.erp_nr '{erp_nr}' is not a numeric Microtech address number.")
-
-        # CustomerInput may create a postal address and its first contact.
-        # Re-read before creating another postal record for the same address.
+        # CustomerInput can create a postal address (including its first
+        # contact) as a side effect. Re-read the inventory before deciding to
+        # create another one for the same Shopware address.
         current_customer = self._customer_from_result(client.request_customer(erp_nr))
-        known_address_sub_numbers = self._address_sub_numbers_from_customer(current_customer)
-        if known_address_sub_numbers is None:
-            raise ValueError("Microtech lieferte nach dem Kunden-Upsert keine vollständige Anschriftenliste.")
+        known_address_sub_numbers = self._validate_customer_inventory(current_customer, address_number)
         auto_postal = self._new_postal_address_for_shipping(
-            customer=current_customer, prior_numbers=prior_address_numbers,
+            customer=current_customer,
+            prior_numbers=prior_address_numbers,
             customer_input=input_data,
-        ) if shipping.erp_ans_nr is None and prior_address_numbers is not None else None
+        ) if mapped.erp_ans_nr is None else None
         auto_sub_number = _to_int(auto_postal.get("addressSubNumber")) if auto_postal else None
         auto_contacts = [
             contact for contact in (auto_postal or {}).get("contacts") or []
             if isinstance(contact, dict) and _to_int(contact.get("contactNumber")) is not None
         ]
+        # A newly allocated, unnamed initial contact is safe to populate.
+        # Never choose an unrelated existing person just because they are alone.
         auto_contact_number = (
-            _to_int(auto_contacts[0]["contactNumber"]) if len(auto_contacts) == 1 else None
+            _to_int(auto_contacts[0]["contactNumber"])
+            if len(auto_contacts) == 1 and not self.has_contact_name(auto_contacts[0])
+            and not auto_contacts[0].get("email") else None
         )
         shipping_ans_nr = self._upsert_postal_address_graphql(
             client=client,
             address_number=address_number,
-            address=shipping,
+            address=mapped,
             is_shipping=False,
             is_invoice=False,
             na1_mode=na1_mode,
@@ -267,9 +301,18 @@ class CustomerUpsertMicrotechService(BaseService):
             target_scope="shipping_address",
             preferred_address_sub_number=auto_sub_number,
             preferred_contact_number=auto_contact_number,
+            preserve_unmapped_contacts=preserve_unmapped_contacts,
         )
         billing_ans_nr = shipping_ans_nr
-        if not self._same_address(shipping, billing):
+        if shared_postal_record and shipping is not billing:
+            other = billing if mapped is shipping else shipping
+            if other.erp_ans_nr is not None and other.erp_ans_nr != shipping_ans_nr:
+                self._clear_stale_address_identity(other)
+            self._persist_anschrift_identity(
+                erp_nr=erp_nr, address=other, ans_id=None, ans_nr=shipping_ans_nr,
+            )
+            self._persist_ansprechpartner_identity(address=other, asp_id=None, asp_nr=mapped.erp_asp_nr)
+        if not shared_postal_record:
             billing_ans_nr = self._upsert_postal_address_graphql(
                 client=client,
                 address_number=address_number,
@@ -286,66 +329,23 @@ class CustomerUpsertMicrotechService(BaseService):
                 shipping_address=shipping,
                 billing_address=billing,
                 target_scope="billing_address",
+                preserve_unmapped_contacts=preserve_unmapped_contacts,
             )
 
-        current_customer = self._customer_from_result(client.request_customer(erp_nr))
-        if not isinstance(current_customer.get("addresses"), list):
-            raise ValueError("Microtech lieferte vor der Ansprechpartnerprüfung keine vollständige Anschriftenliste.")
-        if (
-            shipping_ans_nr == billing_ans_nr
-            and _to_int(shipping.erp_asp_nr) is not None
-            and _to_int(billing.erp_asp_nr) is not None
-            and _to_int(shipping.erp_asp_nr) != _to_int(billing.erp_asp_nr)
-        ):
-            raise ValueError("Eine Microtech-Anschrift kann nur einen Standard-Ansprechpartner haben.")
-
-        # A Vorgang is created with only the customer number.  Microtech then
-        # resolves the contact from the address's default contact, so a manual
-        # customer-merge assignment must replace any older default instead of
-        # leaving the first contact active alongside the selected one.
+        # Apply defaults last. Even the final customer or address write can
+        # change contact flags, so reconcile against its fresh readback.
         synced_contact_pairs = {
             (shipping_ans_nr, _to_int(shipping.erp_asp_nr)),
             (billing_ans_nr, _to_int(billing.erp_asp_nr)),
         }
-        for address_sub_number, selected_contact_number in synced_contact_pairs:
-            if selected_contact_number is None:
-                continue
-            remote_address = next(
-                (address for address in current_customer["addresses"] if isinstance(address, dict)
-                 and _to_int(address.get("addressSubNumber")) == address_sub_number),
-                None,
-            )
-            selected_remote_contact = next(
-                (contact for contact in (remote_address or {}).get("contacts") or []
-                 if isinstance(contact, dict)
-                 and _to_int(contact.get("contactNumber")) == selected_contact_number),
-                None,
-            )
-            if selected_remote_contact is None:
-                raise ValueError("Der ausgewählte Microtech-Ansprechpartner existiert nicht mehr.")
-            self._clear_existing_default_contact_flags(
-                client=client,
-                address_number=address_number,
-                customer=current_customer,
-                address_sub_number=address_sub_number,
-                selected_contact_number=selected_contact_number,
-            )
-            if not selected_remote_contact.get("isDefault"):
-                client.update_contact_person(
-                    address_number, address_sub_number, selected_contact_number,
-                    {"isDefault": True},
-                )
-
         verified_customer = self.set_default_address_pair(
             client=client,
             erp_nr=erp_nr,
             shipping_ans_nr=shipping_ans_nr,
             billing_ans_nr=billing_ans_nr,
             tax_category=input_data.get("taxCategory"),
+            selected_contacts={sub: number for sub, number in synced_contact_pairs if number is not None},
         )
-        for sub_number, contact_number in synced_contact_pairs:
-            if contact_number is not None:
-                self.verify_selected_contact(verified_customer, sub_number, contact_number)
 
         shopware_updated = False
         if is_new_customer:
@@ -359,6 +359,7 @@ class CustomerUpsertMicrotechService(BaseService):
             is_new_customer=is_new_customer,
             shopware_updated=shopware_updated,
             known_address_sub_numbers=known_address_sub_numbers,
+            verified_customer=verified_customer,
         )
 
     def _upsert_postal_address_graphql(
@@ -379,6 +380,8 @@ class CustomerUpsertMicrotechService(BaseService):
         target_scope: str = "",
         preferred_address_sub_number: int | None = None,
         preferred_contact_number: int | None = None,
+        make_default: bool = True,
+        preserve_unmapped_contacts: bool = False,
     ) -> int:
         input_data = self._build_postal_address_input(
             address=address,
@@ -395,13 +398,12 @@ class CustomerUpsertMicrotechService(BaseService):
         address_sub_number = _to_int(address.erp_ans_nr)
         if address_sub_number is None:
             address_sub_number = preferred_address_sub_number
-        created_postal_record = False
         if address_sub_number is not None and (
             known_address_sub_numbers is None or address_sub_number in known_address_sub_numbers
         ):
+            created_postal_record = False
             result = client.update_postal_address(address_number, address_sub_number, input_data)
         else:
-            created_postal_record = True
             if address_sub_number is not None:
                 logger.warning(
                     "Lokale AnsNr {} der Adresse {} ist nicht mehr in Microtech vorhanden; "
@@ -410,10 +412,18 @@ class CustomerUpsertMicrotechService(BaseService):
                     address.pk,
                 )
                 self._clear_stale_address_identity(address)
+            created_postal_record = True
             result = client.create_postal_address(address_number, input_data)
 
         postal_address = result.get("postalAddress") or {}
-        resolved_sub_number = _to_int(postal_address.get("addressSubNumber"))
+        resolved_sub_number = _inventory_number(postal_address.get("addressSubNumber"))
+        if _inventory_number(postal_address.get("addressNumber")) not in (None, address_number):
+            raise ValueError("Microtech meldete eine Anschrift eines anderen Kunden zurück.")
+        if (
+            address_sub_number is not None and known_address_sub_numbers is not None
+            and address_sub_number in known_address_sub_numbers and resolved_sub_number != address_sub_number
+        ):
+            raise ValueError("Microtech meldete eine andere Anschriftnummer zurück.")
         if resolved_sub_number is None and address_sub_number is not None and known_address_sub_numbers is None:
             resolved_sub_number = address_sub_number
         if resolved_sub_number is None:
@@ -439,8 +449,12 @@ class CustomerUpsertMicrotechService(BaseService):
                 "shipping_contact" if target_scope == "shipping_address"
                 else "billing_contact" if target_scope == "billing_address" else ""
             ),
-            create_if_unmapped=created_postal_record or preferred_address_sub_number is not None,
             preferred_contact_number=preferred_contact_number,
+            contacts=postal_address.get("contacts"),
+            create_if_unmapped=(
+                created_postal_record or preferred_address_sub_number is not None or not preserve_unmapped_contacts
+            ),
+            make_default=make_default,
         )
         return resolved_sub_number
 
@@ -455,36 +469,84 @@ class CustomerUpsertMicrotechService(BaseService):
         shipping_address: Address | None = None,
         billing_address: Address | None = None,
         target_scope: str = "",
-        is_default: bool = True,
-        create_if_unmapped: bool = False,
         preferred_contact_number: int | None = None,
+        contacts: list[dict[str, Any]] | None = None,
+        make_default: bool = True,
+        create_if_unmapped: bool = False,
     ) -> None:
-        # An explicitly mapped existing postal address without a selected
-        # contact means "postal address only". Do not manufacture a person
-        # from the Shopware address or replace a remote default contact.
-        if address.erp_ans_nr is not None and address.erp_asp_nr is None and not create_if_unmapped:
-            return
-        input_data = self._build_contact_person_input(
-            address=address,
-            customer=customer,
-            shipping_address=shipping_address,
-            billing_address=billing_address,
-            target_scope=target_scope,
-        )
-        input_data["isDefault"] = is_default
         contact_number = _to_int(address.erp_asp_nr)
-        if contact_number is None:
-            contact_number = preferred_contact_number
+        if contact_number is None and address.erp_ans_nr is not None and not create_if_unmapped:
+            # The mapping board supports linking just the postal address.
+            return
+        if make_default and contact_number is not None:
+            # A manual selection is authoritative. Never overwrite this ERP
+            # profile with the name or email of a different Shopware contact.
+            input_data = {"isDefault": True}
+        else:
+            input_data = self._build_contact_person_input(
+                address=address,
+                customer=customer,
+                shipping_address=shipping_address,
+                billing_address=billing_address,
+                target_scope=target_scope,
+            )
+        if contact_number is None and not self.has_contact_name(input_data):
+            return
+        if contacts is None:
+            current = self._customer_from_result(client.request_customer(str(address_number)))
+            self._validate_customer_inventory(current, address_number)
+            postal = next((
+                item for item in current.get("addresses") or []
+                if _to_int(item.get("addressSubNumber")) == address_sub_number
+            ), None)
+            if postal is None:
+                raise ValueError(f"Microtech-Anschrift {address_sub_number} fehlt bei der Kontaktzuordnung.")
+            contacts = postal.get("contacts")
+        flags = self._contact_flags(contacts, address_number, address_sub_number)
+        if contact_number is None and self.has_contact_name(input_data):
+            contact_number = self.match_contact_number(contacts, input_data)
+            if contact_number is None:
+                contact_number = preferred_contact_number
+        if contact_number is not None and contact_number not in flags:
+            raise ValueError(
+                f"Der zugeordnete Ansprechpartner {contact_number} fehlt an Anschrift {address_sub_number}. "
+                "Bitte die Zuordnung im Kundenmerge prüfen."
+            )
+        if not make_default and not self.has_contact_name(input_data):
+            return
+        if make_default:
+            # The person write below selects the contact, including when
+            # Microtech will allocate its number only on create.
+            for number, active in flags.items():
+                if active:
+                    client.update_contact_person(address_number, address_sub_number, number, {"isDefault": False})
+            input_data["isDefault"] = True
+        elif contact_number is not None:
+            # Editing a secondary person's details must never change the selection.
+            input_data.pop("isDefault", None)
+        else:
+            input_data["isDefault"] = contacts == []
         if contact_number is not None:
             result = client.update_contact_person(address_number, address_sub_number, contact_number, input_data)
         else:
             result = client.create_contact_person(address_number, address_sub_number, input_data)
         contact = result.get("contactPerson") or {}
-        resolved_contact_number = _to_int(contact.get("contactNumber"))
+        resolved_contact_number = _inventory_number(contact.get("contactNumber"))
+        if (
+            resolved_contact_number is None
+            or (contact_number is not None and resolved_contact_number != contact_number)
+            or _inventory_number(contact.get("addressNumber")) not in (None, address_number)
+            or _inventory_number(contact.get("addressSubNumber")) not in (None, address_sub_number)
+        ):
+            raise ValueError("Microtech hat die ausgewählte Ansprechpartner-Zuordnung nicht bestätigt.")
+        if input_data.get("isDefault") is True:
+            current = self._customer_from_result(client.request_customer(str(address_number)))
+            self._validate_customer_inventory(current, address_number)
+            self.verify_selected_contact(current, address_sub_number, resolved_contact_number)
         self._persist_ansprechpartner_identity(
             address=address,
-            asp_id=resolved_contact_number if resolved_contact_number is not None else address.erp_asp_id,
-            asp_nr=resolved_contact_number if resolved_contact_number is not None else contact_number,
+            asp_id=None,  # GraphQL returns an AspNr scoped to the Anschrift, not the database ID.
+            asp_nr=resolved_contact_number,
         )
 
     def _build_customer_input(
@@ -494,11 +556,14 @@ class CustomerUpsertMicrotechService(BaseService):
         address: Address,
         billing_address: Address | None = None,
         input_overrides: Mapping[str, Any] | None = None,
+        include_postal_data: bool = True,
     ) -> dict[str, Any]:
         if billing_address is None:
             raise ValueError(
                 "CustomerInput requires a billing address. Tax category must never fall back to the shipping address."
             )
+        for target in (address, billing_address):
+            self._validate_company_name(target)
         tax_address = billing_address
         customer_input = {
                 "salutation": self._translate_salutation_to_de(address.title or address.name1),
@@ -575,6 +640,17 @@ class CustomerUpsertMicrotechService(BaseService):
             customer_input["taxCategory"] = self._coerce_tax_category(
                 customer_input["taxCategory"]
             )
+        if not include_postal_data:
+            # Supplying address/person fields on the master mutation lets the
+            # wrapper create another Anschrift/AspNr before the targeted writes.
+            for key in (
+                "salutation", "firstName", "lastName", "name1", "name2", "name3",
+                "street", "zipCode", "city", "phone", "email", "department", "country",
+                "defaultShippingAddressNumber", "defaultBillingAddressNumber",
+            ):
+                customer_input.pop(key, None)
+        else:
+            self._protect_company_name(address, customer_input)
         return self._drop_blank(customer_input)
 
     def _build_postal_address_input(
@@ -617,6 +693,20 @@ class CustomerUpsertMicrotechService(BaseService):
         # only in live mode.
         from microtech.rule_engine.dispatch import resolve_postal_address_with_mode
 
+        # Older merges left both company fields empty, although Na1/Na2
+        # still identify the company. Evaluate rules against that same
+        # representation without changing the saved Shopware data.
+        company = CustomerWebshopMappingService.company_name(address=address)
+        if company:
+            address = copy(address)
+            address.company = company
+            owner = customer or getattr(address, "customer", None)
+            if owner is not None and _to_str(owner.company).casefold() in ("", "firma"):
+                owner = copy(owner)
+                owner.company = company
+                address.customer = owner
+                if customer is not None:
+                    customer = owner
         overlay = resolve_postal_address_with_mode(address, code_values=postal_input)
         if overlay:
             # An existing invoice address, including a shared delivery/invoice
@@ -654,7 +744,37 @@ class CustomerUpsertMicrotechService(BaseService):
         # but must never write during an existing-customer sync.
         if not include_email:
             postal_input.pop("email", None)
+        self._protect_company_name(
+            address, postal_input, preserve_name1=na1_mode in ("static", "salutation_only"),
+        )
         return self._drop_blank(postal_input)
+
+    @staticmethod
+    def _validate_company_name(address: Address) -> None:
+        if (
+            "firma" in (_to_str(address.name1).casefold(), _to_str(address.company).casefold())
+            and not CustomerWebshopMappingService.company_name(address=address)
+        ):
+            raise ValueError("Zur Anrede Firma fehlt der Firmenname. Bitte die Anschrift im Kundenmerge prüfen.")
+
+    @classmethod
+    def _protect_company_name(cls, address: Address, payload: dict[str, Any], *, preserve_name1: bool = False) -> None:
+        """A contact or empty rule result must not replace the company in Na2."""
+        mapping = CustomerWebshopMappingService
+        company = mapping.company_name(address=address)
+        if not company:
+            cls._validate_company_name(address)
+            return
+        name1 = _to_str(payload.get("name1"))
+        name2 = _to_str(payload.get("name2"))
+        person = f"{_to_str(address.first_name)} {_to_str(address.last_name)}".strip()
+        if not preserve_name1 and (
+            not name1 or mapping.translate_salutation_to_de(name1)
+            or name1.casefold() == company.casefold()
+        ):
+            payload["name1"] = "Firma"
+        if name2.casefold() in ("", "firma", person.casefold(), f"{address.title} {person}".strip().casefold()):
+            payload["name2"] = company
 
     def _build_contact_person_input(
         self,
@@ -665,10 +785,14 @@ class CustomerUpsertMicrotechService(BaseService):
         billing_address: Address | None = None,
         target_scope: str = "",
     ) -> dict[str, Any]:
-        first_name = address.first_name or ""
-        last_name = address.last_name or ""
-        if not first_name and not last_name:
-            tokens = (address.name2 or address.name1).split(" ", 1)
+        first_name = _to_str(address.first_name)
+        last_name = _to_str(address.last_name)
+        if (
+            not first_name and not last_name
+            and CustomerWebshopMappingService.translate_salutation_to_de(address.name1)
+            and not self._looks_like_company(address=address)
+        ):
+            tokens = _to_str(address.name2).split(maxsplit=1)
             first_name = tokens[0] if tokens else ""
             last_name = tokens[1] if len(tokens) > 1 else ""
         salutation = CustomerWebshopMappingService.get_contact_person_salutation(address=address)
@@ -709,7 +833,40 @@ class CustomerUpsertMicrotechService(BaseService):
             )
             if scoped_overlay:
                 contact_input.update(scoped_overlay)
+        if not self.has_contact_name(contact_input):
+            return {}
+        contact_input["isDefault"] = True
         return self._drop_blank(contact_input)
+
+    @staticmethod
+    def has_contact_name(contact_input: dict[str, Any]) -> bool:
+        return bool(_to_str(contact_input.get("firstName")) or _to_str(contact_input.get("lastName")))
+
+    @staticmethod
+    def match_contact_number(contacts: list[dict[str, Any]], contact_input: dict[str, Any]) -> int | None:
+        """Resolve an unmapped person within one Anschrift, including AspNr 0."""
+        def normalized(person, key):
+            return " ".join(_to_str(person.get(key)).split()).casefold()
+
+        if not CustomerUpsertMicrotechService.has_contact_name(contact_input):
+            return None
+        email = normalized(contact_input, "email")
+        # Match both name fields. A shared mailbox alone never identifies a person.
+        matches = [
+            item for item in contacts
+            if isinstance(item, dict) and _to_int(item.get("contactNumber")) is not None
+            and all(normalized(item, key) == normalized(contact_input, key) for key in ("firstName", "lastName"))
+            and (not email or normalized(item, "email") in ("", email))
+        ]
+        if email:
+            exact = [item for item in matches if normalized(item, "email") == email]
+            matches = exact or matches
+        if len(matches) > 1:
+            defaults = [item for item in matches if item.get("isDefault") is True]
+            if len(defaults) != 1:
+                raise ValueError("Mehrere passende Ansprechpartner. Bitte die AnspNr im Kundenmerge auswählen.")
+            matches = defaults
+        return _to_int(matches[0]["contactNumber"]) if matches else None
 
     @staticmethod
     def _unique_default_address(customer: Customer, role: str) -> Address | None:
@@ -722,7 +879,9 @@ class CustomerUpsertMicrotechService(BaseService):
                 address.erp_ans_nr, address.erp_asp_nr,
                 address.first_name.strip().casefold(), address.last_name.strip().casefold(),
                 address.street.strip().casefold(), address.postal_code.strip().casefold(),
-                address.city.strip().casefold(),
+                address.city.strip().casefold(), address.country_code.strip().casefold(),
+                CustomerWebshopMappingService.company_name(address=address).casefold(),
+                address.email.strip().casefold(),
             )
             for address in selected
         }
@@ -752,17 +911,26 @@ class CustomerUpsertMicrotechService(BaseService):
         return {}
 
     @staticmethod
-    def _address_sub_numbers_from_customer(customer: dict[str, Any]) -> set[int] | None:
-        addresses = customer.get("addresses") if isinstance(customer, dict) else None
+    def _validate_customer_inventory(customer: dict[str, Any], expected_number: int) -> set[int]:
+        if (
+            not isinstance(customer, dict)
+            or _inventory_number(customer.get("customerNumber")) != expected_number
+            or _inventory_number(customer.get("erpAddressNumber")) not in (None, expected_number)
+        ):
+            raise ValueError("Microtech lieferte eine andere oder keine Kundennummer zurück.")
+        addresses = customer.get("addresses")
         if not isinstance(addresses, list):
-            return None
-        return {
-            sub_number
-            for address in addresses
-            if isinstance(address, dict)
-            for sub_number in (_to_int(address.get("addressSubNumber")),)
-            if sub_number is not None
-        }
+            raise ValueError("Microtech lieferte keine vollständige Anschriftenliste.")
+        seen = set()
+        for postal in addresses:
+            sub = _inventory_number(postal.get("addressSubNumber")) if isinstance(postal, dict) else None
+            if (
+                sub is None or sub in seen
+                or _inventory_number(postal.get("addressNumber")) not in (None, expected_number)
+            ):
+                raise ValueError("Microtech lieferte eine widersprüchliche Anschriftenliste.")
+            seen.add(sub)
+        return seen
 
     @staticmethod
     def _new_postal_address_for_shipping(
@@ -790,15 +958,17 @@ class CustomerUpsertMicrotechService(BaseService):
         """Keep one Microtech Anschrift for semantically identical addresses."""
         if shipping is billing or (shipping.pk and shipping.pk == billing.pk):
             return True
-        # Explicit manual assignments are authoritative, even when two
-        # Shopware address cards contain exactly the same postal text.
-        shipping_number = _to_int(shipping.erp_ans_nr)
-        billing_number = _to_int(billing.erp_ans_nr)
-        if shipping_number is not None and billing_number is not None:
-            return shipping_number == billing_number
+        if (
+            shipping.erp_ans_nr is not None and billing.erp_ans_nr is not None
+            and shipping.erp_ans_nr != billing.erp_ans_nr
+        ):
+            return False
+        mapping = CustomerWebshopMappingService()
+        ship_names = mapping.get_postal_address_mapping(address=shipping)
+        bill_names = mapping.get_postal_address_mapping(address=billing)
+        if any(ship_names[key].casefold() != bill_names[key].casefold() for key in ("name1", "name2")):
+            return False
         fields = (
-            "name1",
-            "name2",
             "name3",
             "department",
             "street",
@@ -822,40 +992,13 @@ class CustomerUpsertMicrotechService(BaseService):
         lowered = str(message or "").lower()
         return any(fragment in lowered for fragment in NOT_FOUND_FRAGMENTS)
 
-    def _clear_existing_default_flags(
-        self,
-        *,
-        client: MicrotechGraphQLClientService,
-        address_number: int,
-        customer: dict[str, Any],
-    ) -> None:
-        """Clear every legacy default flag before assigning the final pair."""
-        defaults = {
-            "shipping": {_to_int(customer.get("defaultShippingAddressNumber"))},
-            "billing": {_to_int(customer.get("defaultBillingAddressNumber"))},
-        }
-        for address in customer.get("addresses") or []:
-            if not isinstance(address, dict):
-                continue
-            sub_number = _to_int(address.get("addressSubNumber"))
-            if sub_number is None:
-                continue
-            if address.get("isDefaultShipping"):
-                defaults["shipping"].add(sub_number)
-            if address.get("isDefaultBilling"):
-                defaults["billing"].add(sub_number)
-
-        for role, numbers in defaults.items():
-            field = "isDefaultShipping" if role == "shipping" else "isDefaultBilling"
-            for sub_number in sorted(number for number in numbers if number is not None):
-                client.update_postal_address(address_number, sub_number, {field: False})
-
     @classmethod
     def set_default_address_pair(
         cls, *, client: MicrotechGraphQLClientService, erp_nr: str,
         shipping_ans_nr: int, billing_ans_nr: int, tax_category: int | None = None,
+        selected_contacts: dict[int, int] | None = None, force: bool = False,
     ) -> dict[str, Any]:
-        """Write both postal defaults, reconcile all role flags and read back."""
+        """Write both customer defaults and reconcile every postal role flag."""
         payload = {
             "defaultShippingAddressNumber": shipping_ans_nr,
             "defaultBillingAddressNumber": billing_ans_nr,
@@ -864,61 +1007,112 @@ class CustomerUpsertMicrotechService(BaseService):
             payload["taxCategory"] = tax_category
         client.update_customer(erp_nr, payload)
         snapshot = cls._customer_from_result(client.request_customer(erp_nr))
-        addresses = snapshot.get("addresses")
-        if not isinstance(addresses, list):
-            raise ValueError("Microtech lieferte keine vollständige Anschriftenliste zur Standardprüfung.")
-        present = cls._address_sub_numbers_from_customer(snapshot) or set()
+        present = cls._validate_customer_inventory(snapshot, int(erp_nr))
         if not {shipping_ans_nr, billing_ans_nr} <= present:
             raise ValueError("Eine ausgewählte Standardanschrift fehlt nach dem Microtech-Upsert.")
-        for address in addresses:
-            if not isinstance(address, dict):
-                continue
+        postal_changed = False
+        for address in snapshot["addresses"]:
             sub_number = _to_int(address.get("addressSubNumber"))
-            if sub_number is None:
-                continue
             wanted = {
                 "isDefaultShipping": sub_number == shipping_ans_nr,
                 "isDefaultBilling": sub_number == billing_ans_nr,
             }
             if any(bool(address.get(field)) != value for field, value in wanted.items()):
                 client.update_postal_address(int(erp_nr), sub_number, wanted)
+                postal_changed = True
 
-        verified = cls._customer_from_result(client.request_customer(erp_nr))
+        verified = cls.set_contact_defaults(
+            client=client, erp_nr=erp_nr, selected_contacts=selected_contacts or {}, force=force,
+            snapshot=None if postal_changed else snapshot,
+        )
         if (
             _to_int(verified.get("defaultShippingAddressNumber")) != shipping_ans_nr
             or _to_int(verified.get("defaultBillingAddressNumber")) != billing_ans_nr
         ):
             raise ValueError("Microtech hat die beiden Standardanschriften nicht übernommen.")
-        verified_addresses = verified.get("addresses")
-        if not isinstance(verified_addresses, list):
-            raise ValueError("Microtech lieferte keine Anschriften zur Abschlussprüfung.")
         for field, expected in (
             ("isDefaultShipping", shipping_ans_nr),
             ("isDefaultBilling", billing_ans_nr),
         ):
             flagged = [
                 _to_int(address.get("addressSubNumber"))
-                for address in verified_addresses if isinstance(address, dict) and address.get(field)
+                for address in verified["addresses"] if address.get(field)
             ]
             if flagged != [expected]:
                 raise ValueError(f"Microtech hat {field} nicht eindeutig auf AnsNr {expected} gesetzt.")
         return verified
 
-    @staticmethod
-    def verify_selected_contact(customer: dict[str, Any], sub_number: int, contact_number: int) -> None:
-        address = next(
-            (item for item in customer.get("addresses") or []
-             if isinstance(item, dict) and _to_int(item.get("addressSubNumber")) == sub_number),
-            None,
-        )
-        if address is None:
-            raise ValueError(f"Microtech-Anschrift {sub_number} fehlt bei der Ansprechpartnerprüfung.")
-        flagged = [
-            _to_int(contact.get("contactNumber"))
-            for contact in address.get("contacts") or []
-            if isinstance(contact, dict) and contact.get("isDefault")
+    @classmethod
+    def set_contact_defaults(
+        cls, *, client: MicrotechGraphQLClientService, erp_nr: str, selected_contacts: dict[int, int],
+        snapshot: dict[str, Any] | None = None, force: bool = True,
+    ) -> dict[str, Any]:
+        """Confirm explicit choices, or only repair mismatches during final verification."""
+        address_number = int(erp_nr)
+        if snapshot is None:
+            snapshot = cls._customer_from_result(client.request_customer(erp_nr))
+        cls._validate_customer_inventory(snapshot, address_number)
+        # Materialize the complete plan before changing the first address.
+        changes = [
+            change for sub, number in selected_contacts.items()
+            for change in cls.contact_default_changes(snapshot, sub, number, force=force)
         ]
-        if flagged != [contact_number]:
+        if not changes:
+            return snapshot
+        for change in changes:
+            client.update_contact_person(
+                address_number, change["addressSubNumber"], change["contactNumber"], change["input"],
+            )
+        verified = cls._customer_from_result(client.request_customer(erp_nr))
+        cls._validate_customer_inventory(verified, address_number)
+        for sub, number in selected_contacts.items():
+            cls.verify_selected_contact(verified, sub, number)
+        return verified
+
+    @classmethod
+    def contact_default_changes(
+        cls, customer: dict[str, Any], sub_number: int, contact_number: int, *, force: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Clear all active flags before selecting one person within this postal record."""
+        if any(type(number) is not int or number < 0 for number in (sub_number, contact_number)):
+            raise ValueError("AnsNr und AnspNr müssen nichtnegative ganze Zahlen sein.")
+        addresses = [
+            item for item in customer.get("addresses") or []
+            if isinstance(item, dict) and _inventory_number(item.get("addressSubNumber")) == sub_number
+        ]
+        if len(addresses) != 1 or not isinstance(addresses[0].get("contacts"), list):
+            raise ValueError(f"Microtech-Anschrift {sub_number} fehlt oder ist nicht eindeutig.")
+        flags = cls._contact_flags(addresses[0]["contacts"], _to_int(customer.get("customerNumber")), sub_number)
+        if contact_number not in flags:
+            raise ValueError(f"Ansprechpartner {contact_number} fehlt an Microtech-Anschrift {sub_number}.")
+        active = [number for number, flag in flags.items() if flag]
+        if not force and active == [contact_number]:
+            return []
+        return [
+            {"addressSubNumber": sub_number, "contactNumber": number, "input": {"isDefault": False}}
+            for number in active
+        ] + [{"addressSubNumber": sub_number, "contactNumber": contact_number, "input": {"isDefault": True}}]
+
+    @staticmethod
+    def _contact_flags(contacts: Any, address_number: int | None, sub_number: int) -> dict[int, bool]:
+        if not isinstance(contacts, list):
+            raise ValueError(f"Microtech lieferte keine vollständige Ansprechpartnerliste an Anschrift {sub_number}.")
+        flags = {}
+        for contact in contacts:
+            number = _inventory_number(contact.get("contactNumber")) if isinstance(contact, dict) else None
+            if (
+                number is None or number in flags
+                or not isinstance(contact.get("isDefault"), bool)
+                or _inventory_number(contact.get("addressSubNumber")) not in (None, sub_number)
+                or _inventory_number(contact.get("addressNumber")) not in (None, address_number)
+            ):
+                raise ValueError(f"Unvollständige oder widersprüchliche Ansprechpartnerdaten an Anschrift {sub_number}.")
+            flags[number] = contact["isDefault"]
+        return flags
+
+    @classmethod
+    def verify_selected_contact(cls, customer: dict[str, Any], sub_number: int, contact_number: int) -> None:
+        if cls.contact_default_changes(customer, sub_number, contact_number):
             raise ValueError(
                 f"Microtech hat Ansprechpartner {contact_number} an Anschrift {sub_number} "
                 "nicht eindeutig als Standard gesetzt."
@@ -933,7 +1127,7 @@ class CustomerUpsertMicrotechService(BaseService):
         address_sub_number: int,
         selected_contact_number: int | None,
     ) -> None:
-        """Ensure a selected contact is the only default for its address."""
+        """Clear every standard on the selected address before a subsequent selection."""
         for remote_address in customer.get("addresses") or []:
             if not isinstance(remote_address, dict):
                 continue
@@ -943,7 +1137,7 @@ class CustomerUpsertMicrotechService(BaseService):
                 if not isinstance(contact, dict) or not contact.get("isDefault"):
                     continue
                 contact_number = _to_int(contact.get("contactNumber"))
-                if contact_number is None or contact_number == selected_contact_number:
+                if contact_number is None:
                     continue
                 client.update_contact_person(
                     address_number,

@@ -4,7 +4,7 @@ import subprocess
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import skipUnless
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.test import RequestFactory, SimpleTestCase, TestCase
 
@@ -54,7 +54,7 @@ def _sw_customer(
     }
 
 
-class CustomerIdUpdateServiceTest(SimpleTestCase):
+class CustomerIdUpdateServiceTest(TestCase):
     @patch("microtech.services.microtech_connection")
     @patch("shopware.services.CustomerService")
     @patch("customer.services.customer_merge.Customer")
@@ -72,7 +72,7 @@ class CustomerIdUpdateServiceTest(SimpleTestCase):
 
         self.assertEqual(result, {"old_erp_nr": "10001", "new_erp_nr": "20002"})
         self.assertEqual(customer.erp_nr, "20002")
-        customer.save.assert_called_once_with(update_fields=["erp_nr", "updated_at"])
+        customer.save.assert_called_once_with(update_fields=["erp_nr", "erp_id", "updated_at"])
         customer_service.assert_not_called()
         microtech_connection.assert_not_called()
 
@@ -88,47 +88,39 @@ class CustomerIdUpdateServiceTest(SimpleTestCase):
         self.assertEqual(customer.name, "Neuer Name")
         customer.save.assert_called_once_with(update_fields=["name", "updated_at"])
 
-    @patch("customer.services.customer_merge.Customer")
     @patch("shopware.services.CustomerService")
     def test_customer_shopware_mapping_never_changes_remote_customer_number(
-        self, customer_service, customer_model
+        self, customer_service
     ):
-        customer = MagicMock(pk=7, erp_nr="10001", api_id="")
-        by_pk = MagicMock()
-        by_pk.first.return_value = customer
-        duplicates = MagicMock()
-        duplicates.exclude.return_value.first.return_value = None
-        customer_model.objects.filter.side_effect = [by_pk, duplicates]
-        customer_service.return_value.get_by_id.return_value = {"data": [{"id": "a" * 32}]}
+        customer = Customer.objects.create(erp_nr="10001")
+        shopware_id = "0196a3dfc5d670dc84590dfaf9078e19"
+        customer_service.return_value.get_by_id.return_value = _sw_customer(shopware_id, "20002")
 
-        result = CustomerIdUpdateService().update_shopware_id(7, "a" * 32)
+        result = CustomerIdUpdateService().update_shopware_id(customer.pk, shopware_id)
 
-        self.assertEqual(result["new_api_id"], "a" * 32)
-        self.assertEqual(customer.api_id, "a" * 32)
-        customer.save.assert_called_once_with(update_fields=["api_id", "updated_at"])
+        customer.refresh_from_db()
+        self.assertEqual(result["new_api_id"], shopware_id)
+        self.assertEqual(customer.api_id, shopware_id)
+        self.assertEqual(customer.erp_nr, "10001")
         customer_service.return_value.update_customer_number.assert_not_called()
 
-    @patch("customer.services.customer_merge.Address")
     @patch("shopware.services.CustomerService")
     def test_address_mapping_requires_an_address_of_the_linked_shopware_customer(
-        self, customer_service, address_model
+        self, customer_service
     ):
-        address = MagicMock(pk=81, api_id="", customer=MagicMock(api_id="b" * 32))
-        selected = MagicMock()
-        selected.filter.return_value.first.return_value = address
-        address_model.objects.select_related.return_value = selected
-        duplicates = MagicMock()
-        duplicates.exclude.return_value.first.return_value = None
-        address_model.objects.filter.return_value = duplicates
-        customer_service.return_value.get_by_id.return_value = {
-            "data": [{"attributes": {"addresses": [{"id": "c" * 32}]}}]
-        }
+        customer = Customer.objects.create(erp_nr="10001", api_id="0196a3dfc5d670dc84590dfaf9078e19")
+        address = Address.objects.create(customer=customer)
+        address_id = "53de4ecb66cd522186401fd64a8fd0d4"
+        customer_service.return_value.get_by_id.return_value = _sw_customer(
+            customer.api_id, customer.erp_nr, addresses=[{"id": address_id, "customerId": customer.api_id}]
+        )
 
-        result = CustomerIdUpdateService().update_shopware_address_id(81, "c" * 32)
+        result = CustomerIdUpdateService().update_shopware_address_id(address.pk, address_id)
 
-        self.assertEqual(result["new_api_id"], "c" * 32)
-        self.assertEqual(address.api_id, "c" * 32)
-        address.save.assert_called_once_with(update_fields=["api_id", "updated_at"])
+        address.refresh_from_db()
+        self.assertEqual(result["new_api_id"], address_id)
+        self.assertEqual(address.api_id, address_id)
+        customer_service.return_value.get_by_id.assert_called_once_with(customer.api_id)
 
     @patch("customer.services.customer_merge.Address")
     def test_microtech_mapping_uses_business_numbers_and_clears_opaque_ids(self, address_model):
@@ -158,6 +150,7 @@ class CustomerIdUpdateServiceTest(SimpleTestCase):
         self.assertIsNone(address.erp_combined_id)
         address.save.assert_called_once_with(
             update_fields=[
+                "erp_nr",
                 "erp_ans_nr",
                 "erp_asp_nr",
                 "erp_ans_id",
@@ -284,9 +277,9 @@ class CustomerIdUpdateViewTest(SimpleTestCase):
         from customer.views import customer_update_ids_api
 
         backfill.return_value = {"orders_linked": 0, "addresses_linked": 0, "unresolved": [], "errors": []}
-        service_class.return_value.update_microtech_address_mapping.return_value = {
+        service_class.return_value.confirm_microtech_assignment.return_value = {
             "ans_nr": 7,
-            "asp_nr": 3,
+            "asp_nr": 3, "previous_defaults": [1],
             "old_mapping": {"ans_nr": 2, "asp_nr": 1},
         }
         request = RequestFactory().post(
@@ -296,7 +289,7 @@ class CustomerIdUpdateViewTest(SimpleTestCase):
                     "action": "update_microtech_address_mapping",
                     "address_id": 81,
                     "ans_nr": 7,
-                    "asp_nr": 3,
+                    "asp_nr": 3, "confirmation": {"confirmed": True},
                 }
             ),
             content_type="application/json",
@@ -306,7 +299,9 @@ class CustomerIdUpdateViewTest(SimpleTestCase):
         response = customer_update_ids_api(request)
 
         self.assertEqual(response.status_code, 200)
-        service_class.return_value.update_microtech_address_mapping.assert_called_once_with(81, 7, 3)
+        service_class.return_value.confirm_microtech_assignment.assert_called_once_with(
+            address_id=81, ans_nr=7, asp_nr=3, confirmation={"confirmed": True}, role="",
+        )
         self.assertEqual(log_actions.call_args.kwargs["user_id"], 12)
         backfill.assert_called_once_with(81)
 
@@ -317,19 +312,40 @@ class CustomerDeleteAddressesViewTest(SimpleTestCase):
         from customer.views import customer_delete_addresses_api
 
         deletion_query = MagicMock()
-        address_model.objects.filter.side_effect = [[MagicMock(pk=81)], deletion_query]
+        deletion_query.count.return_value = 1
+        address_model.objects.filter.return_value = deletion_query
         request = RequestFactory().post(
             "/admin/customer-merge/api/delete-addresses/",
-            data=json.dumps({"address_ids": [81]}),
+            data=json.dumps({"erp_nr": "60041", "address_ids": [81]}),
             content_type="application/json",
         )
+        request.user = MagicMock()
+        request.user.has_perm.return_value = True
 
         response = customer_delete_addresses_api(request)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.content), {"success": True, "deleted": 1})
-        self.assertEqual(address_model.objects.filter.call_count, 2)
+        address_model.objects.filter.assert_called_once_with(customer__erp_nr="60041", id__in={81})
         deletion_query.delete.assert_called_once_with()
+
+    @patch("customer.models.Address")
+    def test_django_address_delete_rejects_other_customer(self, address_model):
+        from customer.views import customer_delete_addresses_api
+
+        address_model.objects.filter.return_value.count.return_value = 0
+        request = RequestFactory().post(
+            "/admin/customer-merge/api/delete-addresses/",
+            data=json.dumps({"erp_nr": "60041", "address_ids": [81]}),
+            content_type="application/json",
+        )
+        request.user = MagicMock()
+        request.user.has_perm.return_value = True
+
+        response = customer_delete_addresses_api(request)
+
+        self.assertEqual(response.status_code, 400)
+        address_model.objects.filter.return_value.delete.assert_not_called()
 
 
 class CustomerMergeResolveViewTest(SimpleTestCase):
@@ -562,6 +578,25 @@ class CustomerMergeMicrotechSearchTest(SimpleTestCase):
         self.assertEqual(customer["addresses"][0]["contacts"][0]["first_name"], "Max")
         self.assertTrue(customer["addresses"][0]["is_shipping"])
         self.assertTrue(customer["addresses"][0]["is_invoice"])
+
+    def test_conflicting_postal_flags_use_customer_numbers_and_do_not_pick_an_arbitrary_contact(self):
+        result = CustomerMergeSearchService._microtech_customer_from_result({"customer": {
+            "customerNumber": "10001", "name1": "Firma", "name2": "Test GmbH",
+            "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 1,
+            "addresses": [{
+                "addressSubNumber": 0, "isDefaultShipping": True, "isDefaultBilling": True,
+                "contacts": [
+                    {"contactNumber": 0, "firstName": "Ada", "isDefault": True},
+                    {"contactNumber": 1, "firstName": "Grace", "isDefault": True},
+                ],
+            }],
+        }})
+        self.assertEqual(result["name"], "Test GmbH")
+        row = result["addresses"][0]
+        self.assertEqual(row["firstName"], "")
+        self.assertEqual(row["role_conflicts"], ["Rechnungsanschrift"])
+        self.assertTrue(row["is_shipping"])
+        self.assertFalse(row["is_invoice"])
 
     @patch("shopware.services.CustomerService")
     def test_shopware_search_marks_default_addresses(self, customer_service_class):
@@ -1189,32 +1224,17 @@ class ShopwareCustomerMergeViewTest(SimpleTestCase):
         self.assertNotIn("secret", result.content.decode())
 
 
-class CustomerSyncDirectionServiceTest(SimpleTestCase):
-    @patch("customer.services.customer_merge.transaction.atomic")
-    @patch("customer.services.customer_merge.Address")
-    @patch("customer.services.customer_merge.Customer")
+class CustomerSyncDirectionServiceTest(TestCase):
     @patch("shopware.services.CustomerService")
     def test_import_shopware_address_creates_missing_local_customer_by_shopware_id(
-        self, customer_service, customer_model, address_model, atomic
+        self, customer_service
     ):
-        shopware_customer_id = "a" * 32
-        shopware_address_id = "b" * 32
-        customer = MagicMock(pk=7, erp_nr="10001", api_id="")
-        address = MagicMock(pk=42, is_invoice=False, is_shipping=False)
-        customer_model.return_value = customer
-        address_model.return_value = address
-        customer_model.objects.select_for_update.return_value.filter.return_value.first.side_effect = [
-            None,
-            None,
-        ]
-        customer_model.objects.filter.return_value.exclude.return_value.exists.return_value = False
-        address_model.objects.filter.return_value.first.return_value = None
-        address_model.objects.filter.return_value.exclude.return_value.exists.return_value = False
-        atomic.return_value.__enter__.return_value = None
-        atomic.return_value.__exit__.return_value = False
+        shopware_customer_id = "0196a3dfc5d670dc84590dfaf9078e19"
+        shopware_address_id = "53de4ecb66cd522186401fd64a8fd0d4"
         customer_service.return_value.get_by_id.return_value = {
             "data": [{
                 "id": shopware_customer_id,
+                "type": "customer",
                 "attributes": {
                     "customerNumber": "10001",
                     "firstName": "Erika",
@@ -1222,7 +1242,9 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
                     "email": "erika@example.invalid",
                     "addresses": [{
                         "id": shopware_address_id,
+                        "type": "customer_address",
                         "attributes": {
+                            "customerId": shopware_customer_id,
                             "firstName": "Erika",
                             "lastName": "Muster",
                             "street": "Musterstraße 1",
@@ -1241,14 +1263,15 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         )
 
         self.assertTrue(result["customer_created"])
-        self.assertEqual(result["customer_id"], 7)
+        customer = Customer.objects.get(pk=result["customer_id"])
+        address = customer.addresses.get(pk=result["address_id"])
         customer_service.return_value.get_by_id.assert_called_once_with(shopware_customer_id)
-        customer_model.assert_called_once_with(erp_nr="10001")
+        self.assertEqual(customer.erp_nr, "10001")
         self.assertEqual(customer.api_id, shopware_customer_id)
         self.assertEqual(customer.name, "Erika Muster")
         self.assertEqual(address.api_id, shopware_address_id)
-        customer.save.assert_called_once_with()
-        address.save.assert_called_once_with()
+        self.assertEqual(address.city, "Berlin")
+        self.assertTrue(address.is_invoice)
 
     @patch("customer.services.customer_merge.transaction.atomic")
     @patch("customer.services.customer_merge.Address")
@@ -1279,7 +1302,11 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         )
         address_model.objects.select_related.return_value.filter.return_value.first.return_value = address
         address_model.objects.select_for_update.return_value.filter.return_value.first.return_value = address
-        customer_model.objects.filter.return_value.exclude.return_value.exists.return_value = False
+        customer_links = customer_model.objects.alias.return_value.filter.return_value
+        address_links = address_model.objects.alias.return_value.filter.return_value
+        customer_links.exists.return_value = address_links.exists.return_value = False
+        customer_links.exclude.return_value.first.return_value = None
+        address_links.exclude.return_value.exists.return_value = False
         customer_model.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
         atomic.return_value.__enter__.return_value = None
         atomic.return_value.__exit__.return_value = False
@@ -1288,7 +1315,7 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         shopware_address_id = CustomerSyncDirectionService._generated_shopware_address_id(address)
         customer_service.return_value.get_by_customer_number.return_value = {
             "data": [{
-                "id": shopware_customer_id,
+                "id": shopware_customer_id, "customerNumber": "10001",
                 "attributes": {"salutationId": "c" * 32, "addresses": []},
             }],
         }
@@ -1349,7 +1376,11 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         )
         address_model.objects.select_related.return_value.filter.return_value.first.return_value = address
         address_model.objects.select_for_update.return_value.filter.return_value.first.return_value = address
-        customer_model.objects.filter.return_value.exclude.return_value.exists.return_value = False
+        customer_links = customer_model.objects.alias.return_value.filter.return_value
+        address_links = address_model.objects.alias.return_value.filter.return_value
+        customer_links.exists.return_value = address_links.exists.return_value = False
+        customer_links.exclude.return_value.first.return_value = None
+        address_links.exclude.return_value.exists.return_value = False
         customer_model.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
         atomic.return_value.__enter__.return_value = None
         atomic.return_value.__exit__.return_value = False
@@ -1357,7 +1388,7 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         shopware_customer_id = "a" * 32
         customer_service.return_value.get_by_customer_number.return_value = {
             "data": [{
-                "id": shopware_customer_id,
+                "id": shopware_customer_id, "customerNumber": "10001",
                 "attributes": {
                     "salutationId": "c" * 32,
                     "addresses": [{"id": "b" * 32}],
@@ -1409,7 +1440,11 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         )
         address_model.objects.select_related.return_value.filter.return_value.first.return_value = address
         address_model.objects.select_for_update.return_value.filter.return_value.first.return_value = address
-        customer_model.objects.filter.return_value.exclude.return_value.exists.return_value = False
+        customer_links = customer_model.objects.alias.return_value.filter.return_value
+        address_links = address_model.objects.alias.return_value.filter.return_value
+        customer_links.exists.return_value = address_links.exists.return_value = False
+        customer_links.exclude.return_value.first.return_value = None
+        address_links.exclude.return_value.exists.return_value = False
         customer_model.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
         atomic.return_value.__enter__.return_value = None
         atomic.return_value.__exit__.return_value = False
@@ -1417,7 +1452,7 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         shopware_customer_id = "a" * 32
         customer_service.return_value.get_by_customer_number.return_value = {
             "data": [{
-                "id": shopware_customer_id,
+                "id": shopware_customer_id, "customerNumber": "10001",
                 "attributes": {"salutationId": "c" * 32, "addresses": []},
             }],
         }
@@ -1482,15 +1517,16 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         }
         microtech_connection.return_value.__enter__.return_value = microtech_client
         address_model.objects.select_related.return_value.filter.return_value.first.return_value = address
-        address_model.objects.filter.return_value.first.return_value = other_address
-        address_model.objects.filter.return_value.count.return_value = 1
-        address_model.objects.filter.return_value.filter.return_value.count.return_value = 0
+        candidates = address_model.objects.alias.return_value.filter.return_value.filter.return_value
+        candidates.first.return_value = other_address
+        candidates.count.return_value = 1
+        candidates.filter.return_value.count.return_value = 0
         customer_model.objects.select_for_update.return_value.filter.return_value.first.return_value = customer
         atomic.return_value.__enter__.return_value = None
         atomic.return_value.__exit__.return_value = False
         customer_service.return_value.get_by_customer_number.return_value = {
             "data": [{
-                "id": "a" * 32,
+                "id": "a" * 32, "customerNumber": "10001",
                 "attributes": {
                     "addresses": [{"id": "b" * 32}, {"id": "c" * 32}],
                     "defaultShippingAddressId": "c" * 32,
@@ -1534,6 +1570,166 @@ class CustomerSyncDirectionServiceTest(SimpleTestCase):
         customer.addresses.filter.return_value.update.assert_called_once_with(is_invoice=True)
 
 
+class CustomerContactMappingTest(TestCase):
+    def setUp(self):
+        self.customer = Customer.objects.create(erp_nr="10001", api_id="a" * 32, company="Test GmbH")
+        self.address = self.customer.addresses.create(
+            name1="Firma", name2="Test GmbH", first_name="Ada", last_name="Muster",
+            street="Hauptstraße 1", postal_code="12345", city="Berlin", country_code="DE",
+            api_id="b" * 32, erp_nr=10001, erp_ans_nr=0, erp_asp_nr=0,
+            is_shipping=True, is_invoice=True,
+        )
+
+    def test_change_of_customer_number_invalidates_only_old_erp_keys(self):
+        linked = self.customer.addresses.create(erp_nr=10002, erp_ans_nr=0, erp_asp_nr=1)
+        CustomerIdUpdateService().update_erp_nr(self.customer.pk, "10002")
+        self.address.refresh_from_db()
+        self.assertIsNone(self.address.erp_ans_nr)
+        self.assertIsNone(self.address.erp_asp_nr)
+        self.assertEqual(self.address.api_id, "b" * 32)
+        linked.refresh_from_db()
+        self.assertEqual((linked.erp_ans_nr, linked.erp_asp_nr), (0, 1))
+
+    def test_shopware_merge_never_reuses_foreign_contact_number_on_survivor(self):
+        source = Customer.objects.create(erp_nr="11002", api_id="c" * 32)
+        moved = source.addresses.create(
+            erp_nr=11002, erp_ans_nr=0, erp_asp_nr=0, first_name="Grace", api_id="d" * 32,
+            is_shipping=True, is_invoice=True,
+        )
+        ShopwareCustomerMergeService().cleanup_django_source_after_merge(
+            source_sw_id=source.api_id, target_sw_id=self.customer.api_id,
+        )
+        moved.refresh_from_db()
+        self.assertIsNone(moved.erp_ans_nr)
+        self.assertIsNone(moved.erp_asp_nr)
+        self.assertEqual(moved.api_id, "d" * 32)
+        self.assertEqual(moved.customer_id, self.customer.pk)
+        self.assertFalse(moved.is_shipping or moved.is_invoice)
+        self.address.refresh_from_db()
+        self.assertEqual((self.address.erp_ans_nr, self.address.erp_asp_nr), (0, 0))
+
+    def test_firma_and_na2_round_trip_keeps_company_separate_from_contact(self):
+        service = CustomerSyncDirectionService()
+        payload = service._shopware_address_payload(self.address)
+        self.assertEqual(payload["company"], "Test GmbH")
+        self.assertEqual((payload["firstName"], payload["lastName"]), ("Ada", "Muster"))
+        for marker in ("Firma", "", None):
+            with self.subTest(marker=marker):
+                service._apply_shopware_customer(
+                    self.customer, {"company": marker, "firstName": "Ada", "lastName": "Muster"},
+                    shopware_customer_id=self.customer.api_id,
+                )
+                service._apply_shopware_address(
+                    self.address, {**payload, "id": self.address.api_id, "company": marker},
+                    customer=self.customer, default_billing_id=self.address.api_id,
+                    default_shipping_id=self.address.api_id,
+                )
+                self.assertEqual(self.customer.company, "Test GmbH")
+                self.assertEqual(self.address.company, "Test GmbH")
+                self.assertEqual(self.address.name1, "Test GmbH")
+                self.assertEqual(self.address.name2, "Ada Muster")
+
+    @patch("shopware.services.CustomerService")
+    def test_import_only_matches_the_actual_contact_and_keeps_other_erp_contacts(self, shopware):
+        other = self.customer.addresses.create(
+            erp_nr=10001, erp_ans_nr=0, erp_asp_nr=1, name1="Firma", name2="Test GmbH",
+            street="Hauptstraße 1", postal_code="12345", city="Berlin", first_name="Grace", last_name="Muster",
+        )
+        shopware.return_value.get_by_customer_number.return_value = {"data": [{
+            "id": self.customer.api_id, "customerNumber": "10001", "company": "Firma",
+            "addresses": [{
+                "id": "c" * 32, "street": "Hauptstraße 1", "zipcode": "12345", "city": "Berlin",
+                "company": "Test GmbH", "firstName": "Grace", "lastName": "Muster",
+            }],
+            "defaultBillingAddressId": "c" * 32, "defaultShippingAddressId": "c" * 32,
+        }]}
+        CustomerSyncDirectionService().sync("10001", "shopware_to_django")
+        self.address.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(self.address.first_name, "Ada")
+        self.assertEqual(self.address.erp_asp_nr, 0)
+        self.assertEqual(other.api_id, "c" * 32)
+        self.assertEqual(self.customer.shipping_address, other)
+        self.assertEqual(self.customer.billing_address, other)
+
+    @patch("shopware.services.CustomerService")
+    def test_export_never_patches_a_different_person_at_the_same_street(self, shopware):
+        self.customer.addresses.create(
+            name1="Firma", name2="Test GmbH", street="Hauptstraße 1", postal_code="12345",
+            first_name="Grace", last_name="Muster", erp_ans_nr=0, erp_asp_nr=1,
+        )
+        shopware.return_value.get_by_id.return_value = {"data": [{"id": self.customer.api_id, "customerNumber": "10001", "addresses": [{
+            "id": self.address.api_id, "street": "Hauptstraße 1", "zipcode": "12345",
+        }]}]}
+        CustomerSyncDirectionService().sync("10001", "django_to_shopware")
+        shopware.return_value.request_patch.assert_called_once()
+        patch_data = shopware.return_value.request_patch.call_args.kwargs["payload"]
+        create_data = shopware.return_value.request_post.call_args.kwargs["payload"]
+        self.assertEqual(patch_data["firstName"], "Ada")
+        self.assertEqual(create_data["firstName"], "Grace")
+        self.assertEqual(patch_data["company"], "Test GmbH")
+        self.assertEqual(create_data["company"], "Test GmbH")
+
+    @patch("microtech.services.microtech_connection")
+    def test_full_export_does_not_reset_default_when_exporting_another_person(self, connection):
+        from customer.test_customer_upsert_microtech import _FakeMicrotechClient
+
+        self.customer.addresses.create(
+            name1="Firma", name2="Test GmbH", first_name="Grace", last_name="Muster",
+            erp_nr=10001, erp_ans_nr=0, erp_asp_nr=1,
+        )
+        client = _FakeMicrotechClient()
+        client.customer = {
+            "customerNumber": "10001", "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True, "isDefaultBilling": True,
+                           "contacts": [{"contactNumber": 0, "isDefault": False},
+                                        {"contactNumber": 1, "isDefault": True}]}],
+        }
+        connection.return_value.__enter__.return_value = client
+        with patch("customer.services.customer_upsert_microtech.MicrotechGraphQLClientService", _FakeMicrotechClient):
+            CustomerSyncDirectionService().sync("10001", "django_to_microtech")
+        postal = client.customer["addresses"][0]
+        self.assertTrue(postal["isDefaultBilling"] and postal["isDefaultShipping"])
+        self.assertEqual([contact["isDefault"] for contact in postal["contacts"]], [True, False])
+        self.assertEqual(postal["contacts"][1]["firstName"], "Grace")
+
+    @patch("microtech.services.microtech_connection")
+    @patch("shopware.services.CustomerService")
+    def test_selecting_same_address_repairs_both_roles_and_uses_one_contact(self, shopware, connection):
+        from customer.test_customer_upsert_microtech import _FakeMicrotechClient
+
+        self.customer.addresses.create(
+            name1="Firma", name2="Test GmbH", first_name="Grace", last_name="Muster",
+            erp_nr=10001, erp_ans_nr=0, erp_asp_nr=1, is_shipping=True, is_invoice=True,
+        )
+        shopware.return_value.get_by_customer_number.return_value = {"data": [{
+            "id": self.customer.api_id, "customerNumber": "10001", "addresses": [{"id": self.address.api_id}],
+            "defaultShippingAddressId": self.address.api_id,
+            "defaultBillingAddressId": self.address.api_id,
+        }]}
+        client = _FakeMicrotechClient()
+        client.customer = {
+            "customerNumber": "10001", "defaultShippingAddressNumber": 0, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": 0, "isDefaultShipping": True, "isDefaultBilling": True,
+                           "contacts": [{"contactNumber": 0, "isDefault": False},
+                                        {"contactNumber": 1, "isDefault": True}]}],
+        }
+        connection.return_value.__enter__.return_value = client
+        service = CustomerSyncDirectionService()
+        service.set_address_default(erp_nr="10001", django_address_id=self.address.pk, role="billing")
+        self.assertEqual(list(self.customer.addresses.filter(is_invoice=True)), [self.address])
+        self.assertEqual(list(self.customer.addresses.filter(is_shipping=True)), [self.address])
+        self.assertEqual([row["isDefault"] for row in client.customer["addresses"][0]["contacts"]], [True, False])
+        self.assertEqual(len(client.update_customer_calls), 1)
+        shopware.return_value.update_customer.reset_mock()
+        self.address.erp_asp_nr = None
+        self.address.save()
+        with self.assertRaisesRegex(ValueError, "Ansprechpartner zuordnen"):
+            service.set_address_default(erp_nr="10001", django_address_id=self.address.pk, role="billing")
+        shopware.return_value.update_customer.assert_not_called()
+        self.assertEqual(len(client.update_customer_calls), 1)
+
+
 class CustomerDefaultContactIntegrationTest(TestCase):
     @patch("microtech.services.microtech_connection")
     @patch("shopware.services.CustomerService")
@@ -1560,7 +1756,7 @@ class CustomerDefaultContactIntegrationTest(TestCase):
         }}
         connection.return_value.__enter__.return_value = client
         shopware_service.return_value.get_by_customer_number.return_value = {
-            "data": [{"id": "a" * 32, "attributes": {
+            "data": [{"id": "a" * 32, "customerNumber": "10001", "attributes": {
                 "addresses": [{"id": "b" * 32}, {"id": "c" * 32}],
                 "defaultBillingAddressId": "b" * 32,
             }}],
@@ -1611,7 +1807,7 @@ class CustomerDefaultContactIntegrationTest(TestCase):
         }
         connection.return_value.__enter__.return_value = client
         shopware_service.return_value.get_by_customer_number.return_value = {
-            "data": [{"id": "a" * 32, "attributes": {
+            "data": [{"id": "a" * 32, "customerNumber": "10001", "attributes": {
                 "addresses": [{"id": "b" * 32}, {"id": "c" * 32}],
                 "defaultBillingAddressId": "b" * 32,
                 "defaultShippingAddressId": "b" * 32,
@@ -1671,26 +1867,25 @@ class CustomerMergeDjangoMutationViewTest(SimpleTestCase):
             erp_nr="10001", django_address_id=42,
         )
 
-    @patch("customer.views.CustomerSyncDirectionService")
+    @patch("customer.views._confirmed_contact_change")
     def test_set_address_default_dispatches_shared_default_sync(self, service_class):
         from customer.views import customer_set_address_default_api
 
-        service_class.return_value.set_address_default.return_value = {"role": "shipping"}
+        service_class.return_value = {"role": "shipping"}
         result = customer_set_address_default_api(self.request({
             "erp_nr": "10001", "django_address_id": 42, "role": "shipping",
         }))
 
         self.assertEqual(result.status_code, 200)
-        service_class.return_value.set_address_default.assert_called_once_with(
-            erp_nr="10001", django_address_id=42, role="shipping",
-        )
+        self.assertEqual(service_class.call_args.kwargs["role"], "shipping")
+        self.assertEqual(service_class.call_args.args[1]["django_address_id"], 42)
 
-    @patch("customer.views.CustomerSyncDirectionService")
+    @patch("customer.views._confirmed_contact_change")
     def test_set_address_default_exposes_microtech_record_lock(self, service_class):
         from customer.views import customer_set_address_default_api
 
         lock_message = "Der Datensatz ist durch einen anderen Benutzer gesperrt."
-        service_class.return_value.set_address_default.side_effect = GraphQLMicrotechError(lock_message)
+        service_class.side_effect = GraphQLMicrotechError(lock_message)
 
         result = customer_set_address_default_api(self.request({
             "erp_nr": "10001", "django_address_id": 42, "role": "shipping",
@@ -1846,7 +2041,7 @@ class ShopwareMergeBrowserStateTest(SimpleTestCase):
         self.assertNotIn('id="search-shopware-address-id"', template)
 
     def test_microtech_mapping_reads_the_microtech_field(self):
-        template = (Path(__file__).resolve().parents[1] / "templates/admin/customer_merge.html").read_text()
+        template = (Path(__file__).resolve().parents[1] / "templates/admin/_customer_merge_assignment.js").read_text()
         function = template.split("async function updateMicrotechAddressMapping(button)", 1)[1].split(
             "async function assignMicrotechMapping", 1
         )[0]
@@ -1874,6 +2069,9 @@ async function loadCells(numbers, systems) {{ loaded = {{numbers, systems}}; }}
   assert.equal(initialized.options.microtechState, 'loading');
   assert.deepEqual(loaded.numbers, ['10001']);
   assert.deepEqual(loaded.systems, ['django', 'microtech']);
+  await refetchRow('10001', '10001', {{reloadShopware: true}});
+  assert.deepEqual(loaded.systems, ['shopware', 'django', 'microtech']);
+  assert.equal(searchData['10001'].shopware, undefined);
 }})().catch(error => {{ console.error(error); process.exitCode = 1; }});
 """
         result = subprocess.run(
@@ -1885,12 +2083,16 @@ async function loadCells(numbers, systems) {{ loaded = {{numbers, systems}}; }}
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def run_js(self, assertions, *, saved=None):
+        from django.template.loader import get_template
+
         template = (Path(__file__).resolve().parents[1] / "templates/admin/customer_merge.html").read_text()
-        badges = "function standardAddressBadges(" + template.split("function standardAddressBadges(", 1)[1].split("/* ── search", 1)[0]
-        identifiers = "function editableCustomerNumberField(" + template.split("function editableCustomerNumberField(", 1)[1].split("function toggleSection(", 1)[0]
-        normalize = "function normalize(" + template.split("function normalize(", 1)[1].split("function standardAddressBadges(", 1)[0]
+        self.assertIn('{% include "admin/_customer_merge_comparison.js" %}', template)
+        comparison = get_template("admin/_customer_merge_comparison.js").render({})
+        identifiers = get_template("admin/_customer_merge_identifiers.js").render({})
+        assignment = get_template("admin/_customer_merge_assignment.js").render({})
         renderer = "function renderRows(" + template.split("function renderRows(", 1)[1].split("function renderToggle(", 1)[0]
-        script = identifiers + normalize + badges + renderer + "const swMergeStorageKey =" + template.split("const swMergeStorageKey =", 1)[1].split("</script>", 1)[0]
+        address_controls = "function renderRowCells(" + template.split("function renderRowCells(", 1)[1].split("/* ── Merge section", 1)[0]
+        script = identifiers + assignment + comparison + renderer + address_controls + "const swMergeStorageKey =" + template.split("const swMergeStorageKey =", 1)[1].split("</script>", 1)[0]
         harness = r'''
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -1924,7 +2126,7 @@ const sandbox = {
   assert, console, Uint8Array, AbortController, URLSearchParams,
   crypto: require('node:crypto').webcrypto,
   SYSTEMS, searchData,
-  ADDRESS_GROUP_PAGE_SIZE: 50, visibleAddressGroupCounts: new Map(),
+  ADDRESS_GROUP_PAGE_SIZE: 50, visibleAddressGroupCounts: new Map(), selectedAddressIds: new Map(),
   getCellState: () => 'found', isRowLoading: () => false,
   columnStatusLabel: () => 'geladen',
   CSRF: 'test-only',
@@ -1953,6 +2155,8 @@ const sandbox = {
     return sandbox.nextResponse(url, options);
   },
   nextResponse: async () => { throw new Error('simulated timeout'); },
+  setNextResponse: handler => { sandbox.nextResponse = handler; },
+  refetchRow: async () => { refreshCount++; },
   networkCalls, stored, elements,
   getConfirmCount: () => confirmCount,
   getRefreshCount: () => refreshCount,
@@ -1964,6 +2168,71 @@ vm.runInNewContext(script + '\n(async () => {' + assertions + '\n})().catch(erro
 '''.replace("SCRIPT;", json.dumps(script) + ";").replace("ASSERTIONS;", json.dumps(assertions) + ";").replace("SAVED_OPERATION;", json.dumps(saved) + ";")
         result = subprocess.run([shutil.which("node"), "-e", harness], text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_contact_dialog_suggests_only_unique_default_and_preserves_empty_inventory(self):
+        self.run_js(r'''
+const postal = {ans_nr:0, contacts:[], is_shipping:true, is_invoice:true};
+const empty = microtechReviewOptions(postal, {}, '', '');
+assert.equal(empty.choices[0].person, null);
+assert.deepEqual(postal.contacts, []);
+const old = {asp_nr:0, is_default:true, first_name:'Eva'};
+const chosen = {asp_nr:1, is_default:false, first_name:'Ada'};
+postal.contacts.push(chosen,old);
+const dialog = microtechReviewOptions(postal, {}, '1', '');
+assert.equal(dialog.choices[dialog.selected].person, old);
+assert.match(dialog.choices[dialog.selected].tag, /Empfohlen/);
+assert.equal(dialog.choices[1].person, chosen);
+assert.match(dialog.explain(dialog.choices[1]).label, /Ada als Std/);
+chosen.is_default = true;
+assert.equal(microtechReviewOptions(postal, {}, '1', '').selected, -1);
+''')
+
+    def test_change_of_ans_nr_suggests_actual_shipping_contact_and_keeps_billing_separate(self):
+        self.run_js(r'''
+const old = {ans_nr:0, is_shipping:true, contacts:[{asp_nr:2, first_name:'Eva', is_default:true}]};
+const billing = {ans_nr:1, is_invoice:true, contacts:[{asp_nr:0, first_name:'Ute', is_default:true}]};
+const next = {ans_nr:3, contacts:[{asp_nr:0, first_name:'Ada', is_default:true}]};
+const local = {is_shipping:true, erp_ans_nr:0, erp_asp_nr:2, first_name:'Eva'};
+const addresses = [old,billing,next];
+const dialog = microtechReviewOptions(next, local, '0', '', addresses);
+assert.equal(dialog.choices.length, 2);
+assert.equal(dialog.choices[dialog.selected].owner, old);
+assert.equal(dialog.choices[dialog.selected].person.first_name, 'Eva');
+assert.equal(dialog.choices[1].owner, next);
+assert.match(dialog.explain(dialog.choices[1]).impact, /Anschrift 3 wird Standard für Lieferung/);
+assert.deepEqual(currentRoleAddresses(local,addresses), {is_shipping:[[0,[2]]]});
+''')
+
+    def test_shopware_fields_block_swaps_and_only_suggest_an_unambiguous_address(self):
+        self.run_js(r'''
+const sw = {id:'a'.repeat(32), addresses:[
+  {id:'b'.repeat(32), firstName:'Ada', street:'Weg 1', zipcode:'89000', city:'Ulm'},
+]};
+searchData['10'] = {shopware:sw, django:{addresses:[
+  {id:5, first_name:'Ada', street:'Weg 1', postal_code:'89000', city:'Ulm'},
+]}};
+assert.equal(suggestedShopwareId('10','customer_id',1), sw.id);
+assert.equal(suggestedShopwareId('10','address_id',5), sw.addresses[0].id);
+sw.addresses.push({...sw.addresses[0], id:'c'.repeat(32)});
+assert.equal(suggestedShopwareId('10','address_id',5), '');
+const button = {}, note = {};
+const wrapper = {classList:{toggle(){}},querySelector:s=>s==='button'?button:note};
+const input = {dataset:{idKey:'customer_id'},value:sw.addresses[0].id,
+  closest:s=>s==='.shopware-id-field'?wrapper:null, setAttribute(){},setCustomValidity(){}};
+assert.equal(checkShopwareId(input),false);
+assert.ok(button.disabled);
+assert.match(note.textContent,/Adress-ID im Kundenstamm/);
+input.dataset.idKey = 'address_id';
+input.value = sw.id;
+assert.equal(checkShopwareId(input),false);
+assert.ok(button.disabled);
+assert.match(note.textContent,/Kunden-ID im Adressfeld/);
+input.value = sw.addresses[0].id;
+assert.equal(checkShopwareId(input),true);
+assert.equal(button.disabled,false);
+assert.equal(note.textContent,'');
+assert.equal(networkCalls.length,0);
+''')
 
     def test_timeout_keeps_durable_operation_and_retry_uses_same_id(self):
         self.run_js(r'''
@@ -2100,7 +2369,7 @@ const raw = {id: 42, erp_nr: '10001', erp_id: 2345, name: 'Brückenname', api_id
 const normalized = normalize(raw, 'django');
 const customerHtml = customerIdentifiers('10001', 'django', raw, normalized);
 const bridgeNameHtml = editableBridgeCustomerName('10001', raw, normalized);
-for (const value of ['AdrNr', '10001', 'SW6-ID', raw.api_id, 'update_shopware_id']) assert.ok(customerHtml.includes(value), value);
+for (const value of ['AdrNr', '10001', 'SW6-Kunden-ID', raw.api_id, 'update_shopware_id']) assert.ok(customerHtml.includes(value), value);
 for (const value of ['Name GC-Bridge', raw.name, 'updateBridgeCustomerName']) assert.ok(bridgeNameHtml.includes(value), value);
 assert.ok(customerHtml.includes('GC-Bridge-Kunde löschen'));
 assert.ok(customerHtml.includes('deleteDjangoCustomer'));
@@ -2150,9 +2419,8 @@ searchData = {
 };
 const mismatchHtml = renderComparisonRow('10001');
 assert.equal(mismatchHtml.includes('Kennungsabgleich'), false);
-assert.equal(mismatchHtml.includes('SW6-Kunden-ID'), false);
+assert.ok(mismatchHtml.includes('SW6-Kunden-ID'));
 assert.ok(mismatchHtml.includes('Kundennr.'));
-assert.ok(mismatchHtml.includes('SW6-ID'));
 assert.ok(mismatchHtml.includes('SW6-Adress-ID'));
 assert.ok(mismatchHtml.includes('≠ unterschiedlich'));
 assert.ok(mismatchHtml.includes('✓ identisch'));
@@ -2164,35 +2432,143 @@ assert.ok(correctedHtml.includes('✓ identisch'));
 assert.equal(correctedHtml.includes('≠ unterschiedlich'), false);
 ''')
 
-    def test_standard_address_badges_are_green_only_for_fully_mapped_defaults(self):
+    def test_contact_row_requires_matching_names_ids_and_roles_for_green(self):
         self.run_js(r'''
-searchData = {
-  '10001': {
-    shopware: {id: 'sw-customer', customerNumber: '10001', addresses: [
-      {id: 'sw-address', is_shipping: true, is_invoice: true},
-    ]},
-    django: {id: 71, api_id: 'sw-customer', erp_nr: '10001', addresses: [
-      {id: 11, api_id: 'sw-address', erp_ans_nr: 0, erp_asp_nr: 0, is_shipping: true, is_invoice: true},
-    ]},
-    microtech: {erp_nr: '10001', addresses: [
-      {ans_nr: 0, is_shipping: true, is_invoice: true, contacts: [{asp_nr: 0}]},
-    ]},
-  },
-};
-const greenBadges = html => (html.match(/bg-green-100/g) || []).length;
-assert.equal(greenBadges(renderComparisonRow('10001')), 6, 'Both roles are green in all three systems');
+searchData = {'10001': {
+  shopware: {id: 'sw-customer', addresses: [
+    {id: 'sw-address', salutation: 'Frau', firstName: 'Ada', is_shipping: true, is_invoice: true},
+  ]},
+  django: {id: 71, api_id: 'sw-customer', addresses: [
+    {id: 11, api_id: 'sw-address', erp_ans_nr: 0, erp_asp_nr: 0, first_name: 'Ada', is_shipping: true, is_invoice: true},
+  ]},
+  microtech: {addresses: [
+    {ans_nr: 0, is_shipping: true, is_invoice: true, contacts: [{asp_nr: 0, title: 'Frau', first_name: 'ADA', is_default: true}]},
+  ]},
+}};
+const row = () => renderComparisonRow('10001');
+const {shopware, django, microtech} = searchData['10001'];
+assert.equal((row().match(/contact-agreement/g)||[]).length, 4, 'Label and all three cells form one green row');
+assert.equal((row().match(/contact-role active/g)||[]).length, 6);
+assert.ok(row().includes('Alle drei stimmen überein'));
+assert.ok(!row().includes('contact-warning'));
+assert.ok(!row().includes('chooseStandardContact'));
+django.api_id = '';
+assert.ok(!row().includes('contact-agreement'), 'An unlinked customer cannot be green');
+django.api_id = 'sw-customer';
+django.addresses[0].company='Muster GmbH';
+django.addresses[0].street='Weg 1';
+microtech.addresses[0].street='Weg 2';
+assert.ok(row().includes('Muster GmbH'));
+assert.ok(row().includes('Anschrift weicht von microtech ab.'));
+assert.ok(!row().includes('contact-agreement'));
+microtech.addresses[0].street='Weg 1';
+django.addresses[0].api_id = 'SWADDRESS';
+assert.ok(row().includes('contact-agreement'), 'Hyphens and case are immaterial for SW6 IDs');
+django.addresses[0].api_id = 'sw-address';
+microtech.addresses[0].is_invoice = false;
+assert.ok(!row().includes('contact-agreement'), 'One matching role is insufficient');
+assert.equal((row().match(/contact-role active/g)||[]).length, 5);
+assert.ok(row().includes('contact-warning'));
+shopware.addresses[0].is_invoice = django.addresses[0].is_invoice = false;
+assert.ok(row().includes('contact-agreement'), 'A shared shipping role suffices if none uses this address for billing');
+shopware.addresses[0].firstName='Grace';
+assert.ok(row().includes('Ansprechpartner weicht ab'));
+assert.ok(!row().includes('contact-agreement'));
+shopware.addresses[0].firstName='Ada';
+microtech.addresses[0].contacts[0].first_name='Grace';
+assert.ok(row().includes('In microtech ist Frau Grace zugeordnet'));
+assert.ok(!row().includes('contact-agreement'));
+microtech.addresses[0].contacts[0].first_name='Ada';
+django.addresses[0].api_id = 'different-sw-address';
+assert.ok(row().includes('SW6-Adress-ID passt zu keiner Adresse'));
+assert.ok(!row().includes('contact-agreement'));
+django.addresses[0].api_id = 'sw-customer';
+assert.ok(row().includes('SW6-Kunden-ID im Feld für die Adress-ID'));
+assert.ok(!row().includes('contact-agreement'));
+django.addresses[0].api_id = 'sw-address';
+django.addresses[0].erp_ans_nr = 1;
+assert.ok(!row().includes('contact-agreement'));
+''')
 
-searchData['10001'].microtech.addresses[0].is_invoice = false;
-const partlyStandard = renderComparisonRow('10001');
-assert.equal(greenBadges(partlyStandard), 3, 'Only the common shipping default is green');
-assert.ok(partlyStandard.includes('bg-violet-100'));
+    def test_swapped_shopware_address_ids_warn_even_for_identical_names(self):
+        self.run_js(r'''
+searchData = {'10001': {
+  shopware: {id: 'sw-customer', addresses: [
+    {id: 'a', firstName: 'Ada', street: 'Parkweg 1'},
+    {id: 'b', firstName: 'Ada', street: 'Hofweg 2'},
+  ]},
+  django: {addresses: [
+    {id: 11, api_id: 'b', first_name: 'Ada', street: 'Parkweg 1', erp_ans_nr: 0},
+    {id: 12, api_id: 'a', first_name: 'Ada', street: 'Hofweg 2', erp_ans_nr: 1},
+  ]},
+}};
+let html = renderComparisonRow('10001');
+assert.equal((html.match(/Anschrift weicht ab. SW6-Adress-ID prüfen/g)||[]).length, 4);
+assert.ok(!html.includes('SW6-Adress-ID ✓ identisch'));
+const [first, second] = searchData['10001'].django.addresses;
+first.api_id = 'a';
+assert.ok(renderComparisonRow('10001').includes('SW6-Adress-ID mehrfach zugeordnet'));
+second.api_id = 'B';
+assert.ok(!renderComparisonRow('10001').includes('contact-conflict'));
+delete searchData['10001'].shopware;
+assert.ok(!renderComparisonRow('10001').includes('SW6-Adress-ID passt zu keiner Adresse'), 'Loading does not imply a mismatch');
+''')
 
-searchData['10001'].django.addresses[0].api_id = 'different-sw-address';
-assert.equal(greenBadges(renderComparisonRow('10001')), 0, 'A broken SW6 link cannot be green');
-
-searchData['10001'].django.addresses[0].api_id = 'sw-address';
-searchData['10001'].django.addresses[0].erp_ans_nr = 1;
-assert.equal(greenBadges(renderComparisonRow('10001')), 0, 'A broken Microtech link cannot be green');
+    def test_actual_default_contact_and_bridge_selection_are_visible_per_address(self):
+        self.run_js(r'''
+searchData = {'10001': {
+  shopware: {addresses: [{id: 'sw-id', firstName: 'Ada', is_shipping: true, is_invoice: true}]},
+  django: {addresses: [{id: 5, api_id: 'sw-id', first_name: 'Ada', erp_ans_nr: 0, erp_asp_nr: 1,
+    is_shipping: true, is_invoice: true}]},
+  microtech: {addresses: [
+    {ans_nr: 0, is_shipping: true, is_invoice: true, contacts: [
+      {asp_nr: 1, first_name: 'Ada', is_default: false},
+      {asp_nr: 2, first_name: 'Grace', is_default: true},
+    ]},
+    {ans_nr: 1, contacts: [{asp_nr: 0, first_name: 'Eve', is_default: true}]},
+  ]},
+}};
+let groups = addressComparisonGroups('10001');
+const card = (i, system) => comparisonAddressCard('10001', system, groups[i][system][0]);
+const standardCount = (i, system) => (card(i, system).match(/contact-role active/g)||[]).length;
+assert.equal(standardCount(0, 'django'), 2);
+assert.equal(standardCount(0, 'microtech'), 0);
+assert.ok(card(0, 'microtech').includes('In microtech ist Grace Standard'));
+assert.ok(card(0, 'microtech').indexOf('contact-warning') < card(0, 'microtech').indexOf('contact-person'));
+assert.ok(card(0, 'microtech').includes('Als Std. wählen'));
+assert.ok(card(0, 'microtech').includes('data-roles="shipping,billing"'));
+assert.ok(card(0, 'microtech').includes('data-address-id="5" data-ans-nr="0"'));
+assert.equal(standardCount(1, 'microtech'), 2);
+assert.ok(card(1, 'microtech').includes('In der Bridge ist Ada gewählt'));
+assert.ok(card(1, 'microtech').includes('Auswählen'));
+assert.ok(card(2, 'microtech').includes('★ Standard dieser Anschrift'));
+assert.ok(!card(2, 'microtech').includes('chooseStandardContact'));
+assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
+assert.ok(!renderComparisonRow('10001').includes('>Standard-Ansprechpartner<'));
+const contacts = searchData['10001'].microtech.addresses[0].contacts;
+contacts[1].first_name = 'Ada';
+groups = addressComparisonGroups('10001');
+assert.ok(card(0, 'django').includes('In microtech ist Ada (AnspNr 2) Standard'));
+assert.ok(card(1, 'microtech').includes('In der Bridge ist Ada (AnspNr 1) gewählt'));
+for (const system of ['shopware','django','microtech']) assert.ok(card(0, system).includes('<small>(AnspNr 1)</small>'));
+contacts[1].first_name = 'Grace';
+contacts[0].is_default = true;
+groups = addressComparisonGroups('10001');
+assert.ok(card(0, 'microtech').includes('Mehrere Standards in microtech'));
+assert.ok(card(1, 'microtech').includes('contact-conflict'));
+assert.equal(standardCount(0, 'microtech'), 2);
+assert.equal(standardCount(1, 'microtech'), 2);
+assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
+contacts[0].is_default = contacts[1].is_default = false;
+groups = addressComparisonGroups('10001');
+assert.ok(card(1, 'microtech').includes('Kein Standard in microtech'));
+assert.equal(standardCount(0, 'microtech'), 0);
+assert.equal(standardCount(1, 'microtech'), 0);
+contacts[0].is_default = true;
+groups = addressComparisonGroups('10001');
+assert.ok(!card(0, 'microtech').includes('contact-warning'));
+assert.ok(renderComparisonRow('10001').includes('contact-agreement'));
+assert.ok(renderComparisonRow('10001').includes('Weitere microtech-Kontakte (1)'));
 ''')
 
     def test_address_comparison_groups_microtech_contacts_with_their_bridge_mapping(self):
@@ -2230,7 +2606,11 @@ assert.equal(groups[1].microtech[0].contacts[0].name, 'Max Mustermann');
 assert.equal(groups[2].detail, 'AnsNr 1 · AnspNr 0');
 assert.equal(groups[2].django[0].id, 12);
 const microtechHtml = comparisonAddressCard('10001', 'microtech', groups[0].microtech[0]);
-assert.ok(microtechHtml.includes('Ansprechpartner (1)'));
+assert.ok(!microtechHtml.includes('type="checkbox"'));
+assert.ok(microtechHtml.includes('data-asp-nr="0" data-roles=""'));
+assert.ok(microtechHtml.includes('Als Std. wählen'));
+assert.ok(microtechHtml.indexOf('Britta Heidel') < microtechHtml.indexOf('Beispiel GmbH'));
+assert.ok(addressGroupShopwareIdStatus(groups[0]).includes('SW6-Adress-ID ✓ identisch'));
 assert.ok(microtechHtml.includes('Britta Heidel'));
 assert.equal(microtechHtml.includes('Max Mustermann'), false);
 assert.equal((microtechHtml.match(/microtech-number-pair/g) || []).length, 1);
@@ -2248,7 +2628,7 @@ assert.ok(shopwareHtml.includes('arrow_forward'));
 const comparisonHtml = renderComparisonRow('10001');
 assert.ok(comparisonHtml.includes('comparison-matrix'));
 assert.equal((comparisonHtml.match(/comparison-address-cell/g) || []).length, 9);
-assert.ok(comparisonHtml.includes('Jede Zeile ist eine gemeinsame Zuordnung.'));
+assert.ok(comparisonHtml.includes('Stammdaten'));
 ''')
 
     def test_large_address_comparison_renders_in_pages(self):
@@ -2271,6 +2651,45 @@ showMoreAddressGroups({dataset: {erpNr: '10001'}});
 html = elements.get('row-10001').outerHTML;
 assert.equal((html.match(/comparison-address-cell/g) || []).length, 300);
 assert.ok(html.includes('Weitere 20 von 20 Adresszuordnungen anzeigen'));
+''')
+
+    def test_selected_contact_and_actual_default_stay_on_the_first_page(self):
+        self.run_js(r'''
+searchData = {'10001': {
+  django: {addresses: [{id: 5, first_name: 'Ada', erp_ans_nr: 0, erp_asp_nr: 54, is_shipping: true}]},
+  microtech: {addresses: [{ans_nr: 0, is_shipping: true, contacts: Array.from({length: 55}, (_, i) => ({
+    asp_nr: i, first_name: i === 54 ? 'Ada' : i === 53 ? 'Grace' : 'Kontakt ' + i,
+    is_default: i === 53,
+  }))}]},
+}};
+const html = renderComparisonRow('10001');
+assert.ok(html.indexOf('data-contact-id="54"') < html.indexOf('data-contact-id="53"'));
+assert.ok(html.indexOf('data-contact-id="53"') < html.indexOf('Weitere microtech-Kontakte'));
+assert.ok(html.includes('In microtech ist Grace Standard'));
+assert.ok(html.includes('Weitere 5 von 5 Adresszuordnungen anzeigen'));
+''')
+
+    def test_select_all_addresses_includes_hidden_pages_for_bridge_only(self):
+        self.run_js(r'''
+searchData = {'60041': {
+  shopware: {addresses: []},
+  django: {id: 44, addresses: Array.from({length: 120}, (_, index) => ({id: index + 1}))},
+  microtech: {addresses: Array.from({length: 120}, (_, index) => ({
+    ans_nr: index, contacts: [{asp_nr: 0}, {asp_nr: 1}],
+  }))},
+}};
+let html = renderComparisonRow('60041');
+assert.ok(html.includes('Alle Adressen markieren'));
+assert.ok(html.includes('0/120'));
+toggleAllAddr({checked: true}, '60041', 'django');
+assert.equal(selectedAddressIds.get('60041:django').size, 120);
+assert.ok(!html.includes('del-btn-addr-group-60041-microtech'));
+showMoreAddressGroups({dataset: {erpNr: '60041'}});
+html = elements.get('row-60041').outerHTML;
+assert.ok(html.includes('120/120'));
+toggleAddr({checked: false, value: '70'}, '60041', 'django');
+assert.equal(selectedAddressIds.get('60041:django').size, 119);
+assert.ok(elements.get('row-60041').outerHTML.includes('119/120'));
 ''')
 
     def test_modal_close_invalidates_preview_without_starting_merge(self):

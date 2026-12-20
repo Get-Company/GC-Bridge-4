@@ -1,0 +1,50 @@
+<style>
+  #assignment-review { margin:auto; padding:0; width:min(32rem,calc(100% - 1.5rem)); max-height:calc(100dvh - 2rem); background:#fff; color:#20354b; border:0; border-radius:1rem; box-shadow:0 24px 80px #10263e40; }
+  #assignment-review::backdrop { background:#10233b69; }
+  #assignment-review form { margin:0; }
+  #assignment-review .review-body { padding:1.35rem; }
+  #assignment-review h2 { display:flex; align-items:center; gap:.6rem; font-size:1.12rem; font-weight:700; line-height:1.35; }
+  #assignment-review h2 span:first-child { color:#b45309; font-size:1.4rem; }
+  #assignment-review fieldset { border:0; margin:.9rem 0 0; padding:0; min-width:0; }
+  #assignment-review legend { font-weight:600; font-size:.85rem; padding:0 0 .45rem; }
+  #assignment-review .review-option { display:flex; gap:.65rem; align-items:flex-start; border:1px solid #d5dfe8; padding:.75rem; border-radius:.65rem; cursor:pointer; }
+  #assignment-review .review-option + .review-option { margin-top:.5rem; }
+  #assignment-review .review-option:has(:checked) { background:#effaf7; border-color:#088278; }
+  #assignment-review input { flex-shrink:0; margin:.16rem 0 0; accent-color:#086760; width:1rem; height:1rem; }
+  #assignment-review .review-text { min-width:0; width:100%; overflow-wrap:anywhere; }
+  #assignment-review strong { font-size:.93rem; display:flex; flex-wrap:wrap; justify-content:space-between; gap:.3rem; }
+  #assignment-review small { display:block; font-size:.79rem; white-space:pre-line; line-height:1.55; margin-top:.25rem; }
+  #assignment-review .option-label { font-size:.72rem; color:#08605b; padding:.15rem .4rem; border-radius:.3rem; background:#d8f1ea; }
+  #assignment-review .review-note { font-size:.84rem; line-height:1.5; margin-top:.75rem; overflow-wrap:anywhere; white-space:pre-line; }
+  #assignment-review .review-note:empty { display:none; }
+  #assignment-review footer { padding:1rem 1.35rem; display:flex; flex-wrap:wrap; gap:.6rem; justify-content:space-between; background:#f7fafc; border-top:1px solid #dde5ec; }
+  #assignment-review button { min-height:2.4rem; border-radius:.5rem; border:1px solid #cdd8e3; padding:.55rem .85rem; font-size:.82rem; font-weight:600; }
+  #assignment-review button[type=submit] { background:#086760; color:white; border-color:#086760; }
+  #assignment-review button:disabled { opacity:.48; cursor:default; }
+  #assignment-review :focus-visible { outline:2px solid #4193ce; outline-offset:3px; }
+  .shopware-id-field .identifier-warning { grid-column:1 / -1; color:#a34608; font-size:.77rem; font-weight:600; display:flex; gap:.3rem; align-items:center; }
+  .shopware-id-field .identifier-warning:empty { display:none; }
+  .comparison-identity-status[hidden], .agreement-pending .contact-match { display:none; }
+  .shopware-id-field button:disabled { opacity:.5; cursor:not-allowed; }
+  .shopware-id-field textarea[aria-invalid=true],.shopware-id-field.id-mismatch textarea { border-color:#e18a32; }
+  .shopware-id-field.id-match textarea { border-color:#26945f; background:#ecfdf3; }
+  .merge-identifier .microtech-number-field button { max-width:9rem; white-space:normal; }
+  .dark #assignment-review,.dark #assignment-review footer { background:#1e293b; color:#e2e8f0; }
+  .dark #assignment-review .review-option:has(:checked) { background:#114440; }
+  .dark .shopware-id-field .identifier-warning,.dark #assignment-review h2 span:first-child { color:#fdba74; }
+  .dark .shopware-id-field.id-match textarea { background:#133b2d; }
+</style>
+<dialog id="assignment-review" aria-labelledby="assignment-title" aria-describedby="assignment-note" data-admin-loader="off">
+  <form method="dialog" data-admin-loader="off">
+    <div class="review-body">
+      <h2><span class="material-symbols-outlined" aria-hidden="true">warning</span><span id="assignment-title"></span></h2>
+      <p class="review-note" id="assignment-note"></p>
+      <fieldset><legend></legend><div class="review-options"></div></fieldset>
+      <p class="review-note" aria-live="polite" id="assignment-impact"></p>
+    </div>
+    <footer>
+      <button type="button" data-admin-loader="off" onclick="this.closest('dialog').close()">Abbrechen</button>
+      <button type="submit" data-admin-loader="off" disabled>Bestätigen</button>
+    </footer>
+  </form>
+</dialog>

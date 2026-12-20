@@ -10,6 +10,7 @@ from django.db import models, transaction
 
 from core.services import BaseService
 from customer.models import Address, Customer
+from customer.services.webshop_mapping import CustomerWebshopMappingService
 from orders.models import Order
 
 _UUID_RE = re.compile(r"^[0-9a-f]{32}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -22,6 +23,16 @@ def _to_str(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def _detach_previous_customer_keys(addresses, target_number: str) -> None:
+    """AnsNr and AnspNr are only meaningful under their original AdrNr."""
+    if target_number.isdecimal():
+        addresses = addresses.exclude(erp_nr=int(target_number))
+    addresses.update(
+        erp_nr=None, erp_ans_nr=None, erp_asp_nr=None,
+        erp_ans_id=None, erp_asp_id=None, erp_combined_id=None,
+    )
 
 
 def _safe_list(value: Any) -> list:
@@ -611,7 +622,20 @@ class CustomerMergeSearchService(BaseService):
             if not isinstance(address, dict):
                 continue
             contacts = [contact for contact in address.get("contacts") or [] if isinstance(contact, dict)]
-            contact = next((item for item in contacts if item.get("isDefault")), contacts[0] if contacts else {})
+            defaults = [item for item in contacts if item.get("isDefault") is True]
+            contact = defaults[0] if len(defaults) == 1 else contacts[0] if len(contacts) == 1 else {}
+            roles = {}
+            conflicts = []
+            for role, flag, field, label in (
+                ("is_shipping", "isDefaultShipping", "defaultShippingAddressNumber", "Lieferanschrift"),
+                ("is_invoice", "isDefaultBilling", "defaultBillingAddressNumber", "Rechnungsanschrift"),
+            ):
+                number = _to_str(customer.get(field))
+                roles[role] = (
+                    number == _to_str(address.get("addressSubNumber")) if number else bool(address.get(flag))
+                )
+                if number and flag in address and roles[role] != bool(address[flag]):
+                    conflicts.append(label)
             addresses.append(
                 {
                     "ans_id": address.get("addressNumber"),
@@ -625,12 +649,13 @@ class CustomerMergeSearchService(BaseService):
                             "last_name": _to_str(item.get("lastName")),
                             "email": _to_str(item.get("email")),
                             "phone": _to_str(item.get("phone")),
-                            "is_default": bool(item.get("isDefault")),
+                            "is_default": item.get("isDefault") is True,
                         }
                         for item in contacts
                     ],
                     "name1": _to_str(address.get("name1")),
                     "name2": _to_str(address.get("name2")),
+                    "name3": _to_str(address.get("name3")),
                     "street": _to_str(address.get("street")),
                     "postal_code": _to_str(address.get("zipCode")),
                     "city": _to_str(address.get("city")),
@@ -639,16 +664,19 @@ class CustomerMergeSearchService(BaseService):
                     "firstName": _to_str(contact.get("firstName")),
                     "lastName": _to_str(contact.get("lastName")),
                     "phone": _to_str(address.get("phone")) or _to_str(contact.get("phone")),
-                    "is_shipping": bool(address.get("isDefaultShipping")),
-                    "is_invoice": bool(address.get("isDefaultBilling")),
+                    **roles,
+                    "role_conflicts": conflicts,
                 }
             )
 
         first_name = _to_str(customer.get("firstName"))
         last_name = _to_str(customer.get("lastName"))
+        customer_name = _to_str(customer.get("name1"))
+        if customer_name.casefold() == "firma":
+            customer_name = _to_str(customer.get("name2")) or customer_name
         return {
             "erp_nr": _to_str(customer.get("customerNumber")),
-            "name": _to_str(customer.get("name1")) or f"{first_name} {last_name}".strip(),
+            "name": customer_name or f"{first_name} {last_name}".strip(),
             "email": _to_str(customer.get("email")),
             "erp_id": customer.get("erpAddressNumber"),
             "status": _to_str(customer.get("source")),
@@ -710,7 +738,7 @@ class CustomerMergeSearchService(BaseService):
                 return None
             addresses = list(
                 customer.addresses.all().values(
-                    "id", "erp_ans_id", "erp_ans_nr", "name1", "name2", "name3",
+                    "id", "erp_ans_id", "erp_ans_nr", "company", "name1", "name2", "name3",
                     "street", "postal_code", "city", "country_code", "email",
                     "first_name", "last_name", "phone", "is_shipping", "is_invoice",
                     "api_id", "erp_nr", "erp_combined_id", "erp_asp_id", "erp_asp_nr",
@@ -770,6 +798,7 @@ class CustomerMergeSearchService(BaseService):
                     "city": a.get("city", ""),
                     "countryIso": country_a.get("iso", ""),
                     "email": a.get("email") or attrs.get("email", ""),
+                    "phoneNumber": a.get("phoneNumber") or "",
                     "phone": a.get("phoneNumber", ""),
                     "is_shipping": address_id == default_shipping_id,
                     "is_invoice": address_id == default_billing_id,
@@ -968,9 +997,13 @@ class CustomerMergeService(BaseService):
                 continue
             elif action == "new":
                 old_customer_pk = src_addr.customer_id
-                src_addr.customer = target
-                src_addr.erp_combined_id = None
-                src_addr.save()
+                moving = Address.objects.filter(pk=src_addr.pk, customer=source)
+                _detach_previous_customer_keys(moving, target.erp_nr)
+                moving.update(
+                    customer=target,
+                    is_shipping=src_addr.is_shipping and not target.addresses.filter(is_shipping=True).exists(),
+                    is_invoice=src_addr.is_invoice and not target.addresses.filter(is_invoice=True).exists(),
+                )
                 moved += 1
                 _log(f"  -> als neue Adresse verschoben (customer {old_customer_pk} -> {target.pk})")
             else:
@@ -979,7 +1012,7 @@ class CustomerMergeService(BaseService):
                     _log(f"  -> ueberschreibe target_addr pk={tgt_addr.pk} "
                          f"(street={tgt_addr.street}, zip={tgt_addr.postal_code})")
                     for field in (
-                        "name1", "name2", "name3", "department", "street",
+                        "company", "name1", "name2", "name3", "department", "street",
                         "postal_code", "city", "country_code", "email",
                         "title", "first_name", "last_name", "phone",
                     ):
@@ -1182,8 +1215,9 @@ class CustomerIdUpdateService(BaseService):
             "new_customer_number": new_customer_number,
         }
 
+    @transaction.atomic
     def update_erp_nr(self, customer_id: int, new_erp_nr: str) -> dict[str, Any]:
-        """Change the AdrNr only on the local GC-Bridge customer record."""
+        """Relink the local customer without carrying over the old ERP identities."""
         customer = Customer.objects.filter(pk=customer_id).first()
         if not customer:
             raise ValueError("Kunde nicht gefunden.")
@@ -1197,8 +1231,11 @@ class CustomerIdUpdateService(BaseService):
             raise ValueError(f"ERP-Nummer {new_erp_nr} wird bereits von Kunde {existing.name} verwendet.")
 
         old_erp_nr = customer.erp_nr
-        customer.erp_nr = new_erp_nr
-        customer.save(update_fields=["erp_nr", "updated_at"])
+        if old_erp_nr != new_erp_nr:
+            _detach_previous_customer_keys(customer.addresses.all(), new_erp_nr)
+            customer.erp_nr = new_erp_nr
+            customer.erp_id = None
+            customer.save(update_fields=["erp_nr", "erp_id", "updated_at"])
 
         logger.info(
             "GC-Bridge AdrNr changed: {} -> {} (customer {})",
@@ -1208,34 +1245,168 @@ class CustomerIdUpdateService(BaseService):
         )
         return {"old_erp_nr": old_erp_nr, "new_erp_nr": new_erp_nr}
 
+    @staticmethod
+    def _shopware_uuid(value: Any, label: str, *, allow_empty: bool = False) -> str:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value and allow_empty:
+                return ""
+            if _UUID_RE.fullmatch(value):
+                return value.replace("-", "").lower()
+        raise ValueError(f"Ungültige Shopware-{label}. Bitte eine gültige UUID eingeben.")
+
+    @staticmethod
+    def _shopware_links(model, api_id: str):
+        """Include legacy mappings saved with dashes, spaces or upper-case letters."""
+        from django.db.models.functions import Lower, Replace, Trim
+
+        return model.objects.alias(
+            sw_uuid=Lower(Replace(Trim("api_id"), models.Value("-"), models.Value("")))
+        ).filter(sw_uuid=api_id)
+
+    @classmethod
+    def _shopware_mapping_entity(cls, item: Any, *, address: bool = False) -> dict[str, Any]:
+        """Check identifiers and type markers before combining flat or JSON:API fields."""
+        label = "Adress-ID" if address else "Kunden-ID"
+        if not isinstance(item, dict) or not isinstance(item.get("attributes", {}), dict):
+            raise ValueError(f"Ungültige Shopware-Antwort zur {label}.")
+        attrs = item.get("attributes", {})
+        ids = {cls._shopware_uuid(row["id"], label) for row in (item, attrs) if "id" in row}
+        if len(ids) != 1:
+            raise ValueError(f"Shopware liefert keine eindeutige {label}.")
+        markers = [
+            row[key] for row in (item, attrs) for key in ("type", "apiAlias", "_entityName") if key in row
+        ]
+        allowed = ("customer_address", "customer-address") if address else ("customer",)
+        if any(marker not in allowed for marker in markers):
+            raise ValueError(f"Shopware liefert den falschen Datensatztyp. Bitte die {label} prüfen.")
+        data = {**item, **attrs, "id": ids.pop()}
+        data.pop("attributes", None)
+        if address:
+            if "customerNumber" in data:
+                raise ValueError("Bitte die Shopware-Adress-ID statt der Kunden-ID verwenden.")
+        else:
+            number = data.get("customerNumber")
+            if "customerId" in data or (not markers and "customerNumber" not in data):
+                raise ValueError("Keine eindeutige Shopware-Kunden-ID. Bitte keine Adress-ID verwenden.")
+            if "customerNumber" in data and (not isinstance(number, str) or not number.strip()):
+                raise ValueError("Shopware liefert keine gültige Kundennummer.")
+            if "customerNumber" in item and item["customerNumber"] != number:
+                raise ValueError("Shopware liefert widersprüchliche Kundennummern.")
+            if "addresses" in item and "addresses" in attrs and item["addresses"] != attrs["addresses"]:
+                raise ValueError("Shopware liefert widersprüchliche Adresslisten.")
+        return data
+
+    @classmethod
+    def _verified_shopware_customer(cls, customer_id: str) -> dict[str, Any]:
+        from shopware.services import CustomerService
+
+        try:
+            response = CustomerService().get_by_id(customer_id)
+        except Exception as exc:
+            raise ValueError("Shopware-Kunden-ID konnte nicht überprüft werden.") from exc
+        return cls._shopware_customer_result(response, customer_id=customer_id)
+
+    @classmethod
+    def _shopware_customer_result(cls, response, *, customer_id: str = "", number: str = "") -> dict[str, Any]:
+        rows = response.get("data") if isinstance(response, dict) else None
+        if not isinstance(rows, list) or len(rows) != 1 or response.get("errors"):
+            raise ValueError(
+                "Kein eindeutiger Shopware-Kunde gefunden. Bitte die Kunden-ID statt der Adress-ID prüfen."
+            )
+        meta = response.get("meta", {})
+        if not isinstance(meta, dict) or any(str(source.get("total", 1)) != "1" for source in (response, meta)):
+            raise ValueError("Shopware liefert keine eindeutige Kundenanzahl.")
+        customer = cls._shopware_mapping_entity(rows[0])
+        if customer_id and customer["id"] != customer_id:
+            raise ValueError("Shopware liefert eine andere als die angefragte Kunden-ID.")
+        if number and _to_str(customer.get("customerNumber")) != number:
+            raise ValueError("Shopware liefert eine andere als die angefragte Kundennummer.")
+        return customer
+
+    @classmethod
+    def _shopware_address_index(cls, customer: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        addresses = customer.get("addresses")
+        if isinstance(addresses, dict):
+            addresses = addresses.get("data")
+        if not isinstance(addresses, list):
+            raise ValueError("Die Shopware-Adressen des Kunden konnten nicht geprüft werden.")
+        index = {}
+        for item in addresses:
+            address = cls._shopware_mapping_entity(item, address=True)
+            if address["id"] == customer["id"]:
+                raise ValueError("Kunden-ID und Adress-ID dürfen nicht identisch sein.")
+            if address["id"] in index:
+                raise ValueError("Die Shopware-Adress-ID ist diesem Kunden nicht eindeutig zugeordnet.")
+            index[address["id"]] = address
+            for source in (item, item.get("attributes", {})):
+                if (
+                    "customerId" in source
+                    and cls._shopware_uuid(source["customerId"], "Kunden-ID") != customer["id"]
+                ):
+                    raise ValueError("Die Shopware-Adress-ID gehört zu einem anderen Kunden.")
+            relationships = address.get("relationships")
+            if isinstance(relationships, dict) and "customer" in relationships:
+                owner = relationships["customer"]
+                if (
+                    not isinstance(owner, dict)
+                    or cls._shopware_mapping_entity(owner.get("data"))["id"] != customer["id"]
+                ):
+                    raise ValueError("Die Shopware-Adress-ID gehört zu einem anderen Kunden.")
+        return index
+
+    @classmethod
+    def _verify_shopware_address(cls, customer: dict[str, Any], address_id: str) -> dict[str, Any]:
+        if address_id == customer["id"]:
+            raise ValueError("Kunden-ID und Adress-ID dürfen nicht identisch sein.")
+        index = cls._shopware_address_index(customer)
+        if address_id not in index:
+            raise ValueError("Die Shopware-Adress-ID ist diesem Kunden nicht eindeutig zugeordnet.")
+        return index[address_id]
+
+    @classmethod
+    def _check_customer_link(cls, customer_id: int | None, api_id: str) -> None:
+        if cls._shopware_links(Address, api_id).exists():
+            raise ValueError("Diese ID ist als Shopware-Adress-ID zugeordnet. Bitte die Kunden-ID prüfen.")
+        existing = cls._shopware_links(Customer, api_id).exclude(pk=customer_id).first()
+        if existing:
+            raise ValueError(f"Shopware-Kunden-ID {api_id} wird bereits von Kunde {existing.erp_nr} verwendet.")
+
+    @classmethod
+    def _check_address_link(cls, address_id: int | None, api_id: str) -> None:
+        if cls._shopware_links(Customer, api_id).exists():
+            raise ValueError("Diese ID ist eine Shopware-Kunden-ID. Bitte die Adress-ID verwenden.")
+        if cls._shopware_links(Address, api_id).exclude(pk=address_id).exists():
+            raise ValueError("Diese Shopware-Adress-ID ist bereits lokal zugeordnet.")
+
+    def validate_shopware_id(self, customer_id: int | None, new_api_id: str) -> str:
+        new_api_id = self._shopware_uuid(new_api_id, "Kunden-ID", allow_empty=True)
+        if new_api_id:
+            self._check_customer_link(customer_id, new_api_id)
+            # The two customer numbers may intentionally differ during a merge.
+            self._verified_shopware_customer(new_api_id)
+        return new_api_id
+
+    def validate_shopware_address_id(self, address_id: int | None, customer: Customer, new_api_id: str) -> str:
+        new_api_id = self._shopware_uuid(new_api_id, "Adress-ID", allow_empty=True)
+        if new_api_id:
+            if not customer.api_id:
+                raise ValueError("Die Shopware-Kunden-ID des zugehörigen Kunden fehlt.")
+            customer_id = self._shopware_uuid(customer.api_id, "Kunden-ID")
+            self._check_address_link(address_id, new_api_id)
+            if self._shopware_links(Customer, customer_id).exclude(pk=customer.pk).exists():
+                raise ValueError("Die Shopware-Kunden-ID ist mehreren lokalen Kunden zugeordnet.")
+            self._verify_shopware_address(self._verified_shopware_customer(customer_id), new_api_id)
+        return new_api_id
+
+    @transaction.atomic
     def update_shopware_id(self, customer_id: int, new_api_id: str) -> dict[str, Any]:
-        customer = Customer.objects.filter(pk=customer_id).first()
+        customer = Customer.objects.select_for_update().filter(pk=customer_id).first()
         if not customer:
             raise ValueError("Kunde nicht gefunden.")
 
-        new_api_id = _to_str(new_api_id)
-        steps = {"django": "ok", "shopware": "validated"}
-
-        if new_api_id:
-            existing = Customer.objects.filter(api_id=new_api_id).exclude(pk=customer_id).first()
-            if existing:
-                raise ValueError(
-                    f"Shopware-ID {new_api_id} wird bereits von Kunde {existing.erp_nr} verwendet."
-                )
-            try:
-                from shopware.services import CustomerService
-                service = CustomerService()
-                check = service.get_by_id(new_api_id)
-                check_data = (check or {}).get("data", []) or []
-                if not check_data:
-                    raise ValueError(f"Shopware-Kunde mit ID {new_api_id} nicht gefunden.")
-                # This is only a local association.  Shopware resource IDs and
-                # customer numbers must never be changed by assigning a mapping.
-            except ValueError:
-                raise
-            except Exception as exc:
-                raise ValueError(f"Shopware-Kunde konnte nicht validiert werden: {exc}") from exc
-
+        new_api_id = self.validate_shopware_id(customer_id, new_api_id)
+        steps = {"django": "ok", "shopware": "validated" if new_api_id else "skipped"}
         old_api_id = customer.api_id
         customer.api_id = new_api_id
         customer.save(update_fields=["api_id", "updated_at"])
@@ -1243,35 +1414,164 @@ class CustomerIdUpdateService(BaseService):
         logger.info("Shopware-ID changed: {} -> {} (customer {}) steps={}", old_api_id, new_api_id, customer.pk, steps)
         return {"old_api_id": old_api_id, "new_api_id": new_api_id, "steps": steps}
 
+    @transaction.atomic
     def update_shopware_address_id(self, address_id: int, new_api_id: str) -> dict[str, Any]:
         """Assign a local address to an existing address of its Shopware customer."""
-        address = Address.objects.select_related("customer").filter(pk=address_id).first()
+        address = Address.objects.select_for_update().select_related("customer").filter(pk=address_id).first()
         if not address:
             raise ValueError("Adresse nicht gefunden.")
 
-        new_api_id = _to_str(new_api_id)
-        if new_api_id:
-            if not address.customer.api_id:
-                raise ValueError("Die Shopware-ID des zugehörigen Kunden fehlt.")
-            existing = Address.objects.filter(api_id=new_api_id).exclude(pk=address_id).first()
-            if existing:
-                raise ValueError("Diese Shopware-Adress-ID ist bereits lokal zugeordnet.")
-
-            from shopware.services import CustomerService
-
-            response = CustomerService().get_by_id(address.customer.api_id)
-            customers = (response or {}).get("data", []) or []
-            if not customers:
-                raise ValueError("Der zugehörige Shopware-Kunde wurde nicht gefunden.")
-            shopware_addresses = _safe_attrs(customers[0]).get("addresses") or []
-            if new_api_id not in {_to_str(item.get("id")) for item in shopware_addresses}:
-                raise ValueError("Die Shopware-Adress-ID gehört nicht zu diesem Kunden.")
-
+        new_api_id = self.validate_shopware_address_id(address_id, address.customer, new_api_id)
         old_api_id = address.api_id
         address.api_id = new_api_id
         address.save(update_fields=["api_id", "updated_at"])
         logger.info("Shopware address mapping changed: {} -> {} (address {})", old_api_id, new_api_id, address.pk)
         return {"old_api_id": old_api_id, "new_api_id": new_api_id}
+
+    @transaction.atomic
+    def confirm_microtech_assignment(
+        self, *, address_id: int, ans_nr: int, asp_nr: int | None, confirmation: dict,
+        role: str = "",
+    ) -> dict[str, Any]:
+        """Commit only the contact and address the operator actually reviewed."""
+        from customer.services.customer_upsert_microtech import CustomerUpsertMicrotechService as Upsert
+        from microtech.services import microtech_connection
+
+        if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True:
+            raise ValueError("Bitte die Zuordnung bestätigen.")
+        if role not in ("", "billing", "shipping"):
+            raise ValueError("Ungültige Adressrolle.")
+        if type(ans_nr) is not int or ans_nr < 0 or (
+            asp_nr is not None and (type(asp_nr) is not int or asp_nr < 0)
+        ):
+            raise ValueError("AnsNr oder AnspNr ungültig.")
+        address = Address.objects.select_related("customer").select_for_update().filter(pk=address_id).first()
+        if not address:
+            raise ValueError("Adresse nicht gefunden.")
+        erp_nr = _to_str(address.customer.erp_nr)
+        previous = {"ans_nr": address.erp_ans_nr, "asp_nr": address.erp_asp_nr}
+        if (
+            not erp_nr.isdecimal() or confirmation.get("erp_nr") != erp_nr
+            or confirmation.get("previous") != previous
+            or (role and ans_nr != address.erp_ans_nr)
+        ):
+            raise ValueError("Die Bridge-Zuordnung hat sich geändert. Bitte erneut prüfen.")
+
+        with microtech_connection() as client:
+            remote = Upsert._customer_from_result(client.request_customer(erp_nr))
+            Upsert._validate_customer_inventory(remote, int(erp_nr))
+            postal = next((p for p in remote["addresses"] if int(p["addressSubNumber"]) == ans_nr), None)
+            if postal is None:
+                raise ValueError("Die microtech-Anschrift fehlt. Bitte erneut prüfen.")
+            flags = Upsert._contact_flags(postal.get("contacts"), int(erp_nr), ans_nr)
+            if (flags and asp_nr is None) or (asp_nr is not None and asp_nr not in flags):
+                raise ValueError("Bitte einen Ansprechpartner dieser Anschrift wählen.")
+            contact = next((p for p in postal["contacts"] if int(p["contactNumber"]) == asp_nr), None)
+            defaults = sorted(nr for nr, active in flags.items() if active)
+            if (
+                confirmation.get("defaults") != defaults
+                or confirmation.get("person") != [_to_str((contact or {}).get(k)) for k in ("firstName", "lastName")]
+                or confirmation.get("postal") != [_to_str(postal.get(k)) for k in ("street", "zipCode", "city")]
+            ):
+                raise ValueError("Die microtech-Auswahl hat sich geändert. Bitte erneut prüfen.")
+            move = None if role else self._reviewed_role_move(address, remote, ans_nr, asp_nr, confirmation)
+
+            # Validate uniqueness before the first remote mutation. Local changes
+            # are committed only after the wrapper confirms the chosen standard.
+            result = {"old_mapping": previous, "ans_nr": ans_nr, "asp_nr": asp_nr}
+            if previous != {"ans_nr": ans_nr, "asp_nr": asp_nr}:
+                result = self.update_microtech_address_mapping(address_id, ans_nr, asp_nr)
+            if contact:
+                self._adopt_selected_person(address, postal, contact, confirmation)
+            if move:
+                Upsert.set_default_address_pair(
+                    client=client, erp_nr=erp_nr, shipping_ans_nr=move["is_shipping"],
+                    billing_ans_nr=move["is_invoice"],
+                    selected_contacts={ans_nr: asp_nr} if contact else {}, force=True,
+                )
+            elif not role and contact:
+                Upsert.set_contact_defaults(
+                    client=client, erp_nr=erp_nr, selected_contacts={ans_nr: asp_nr},
+                    snapshot=remote, force=defaults != [asp_nr],
+                )
+            result["previous_defaults"] = defaults
+        if role:
+            CustomerSyncDirectionService().set_address_default(
+                erp_nr=erp_nr, django_address_id=address.pk, role=role, expected_defaults=defaults,
+            )
+        return result
+
+    @staticmethod
+    def _reviewed_role_move(address, remote, ans_nr, asp_nr, confirmation):
+        """A contact on another AnsNr may move only the roles shown in the dialog."""
+        active = [key for key in ("is_shipping", "is_invoice") if getattr(address, key)]
+        others = address.customer.addresses.exclude(pk=address.pk)
+        if others.filter(models.Q(is_shipping=True) | models.Q(is_invoice=True), erp_ans_nr=ans_nr).exclude(
+            erp_asp_nr=asp_nr,
+        ).exists():
+            raise ValueError("Für diese Anschrift ist bereits ein anderer Standard in der Bridge gewählt.")
+        if not active:
+            if confirmation.get("role_addresses"):
+                raise ValueError("Die Standardanschrift hat sich geändert. Bitte erneut prüfen.")
+            return None
+        # Use the same priority of customer defaults over postal flags as the cards.
+        snapshot = CustomerMergeSearchService._microtech_customer_from_result({"customer": remote})
+        roles = {
+            key: sorted([
+                [int(item["ans_nr"]), sorted(int(c["asp_nr"]) for c in item["contacts"] if c["is_default"])]
+                for item in snapshot["addresses"] if item[key]
+            ])
+            for key in ("is_shipping", "is_invoice")
+        }
+        if confirmation.get("role_addresses") != {key: roles[key] for key in active}:
+            raise ValueError("Die Standardanschrift hat sich geändert. Bitte erneut prüfen.")
+        if all([row[0] for row in roles[key]] == [ans_nr] for key in active):
+            return None
+        pair = {}
+        for key, rows in roles.items():
+            if key in active:
+                if others.filter(**{key: True}).exists():
+                    raise ValueError("Mehrere Standardanschriften in der Bridge. Bitte zuerst die Rolle klären.")
+                pair[key] = ans_nr
+            elif len(rows) == 1 and rows[0][0] != ans_nr:
+                pair[key] = rows[0][0]
+            else:
+                raise ValueError("Die andere Standardanschrift ist nicht eindeutig getrennt zugeordnet.")
+        return pair
+
+    @staticmethod
+    def _adopt_selected_person(address: Address, postal: dict, contact: dict, confirmation: dict) -> None:
+        # Otherwise a later order export would rename the newly linked person
+        # in Büro+ with the previous contact's details.
+        old = [_to_str(address.first_name), _to_str(address.last_name)]
+        selected = [_to_str(contact.get(k)) for k in ("firstName", "lastName")]
+        if old != confirmation.get("bridge_person"):
+            raise ValueError("Der Bridge-Ansprechpartner hat sich geändert. Bitte erneut prüfen.")
+        if not any(selected) or [v.casefold() for v in old] == [v.casefold() for v in selected]:
+            return
+        if confirmation.get("adopt_person") is not True:
+            raise ValueError("Bitte den Wechsel des Bridge-Ansprechpartners bestätigen.")
+        address.first_name, address.last_name = selected
+        address.title = _to_str(contact.get("salutation"))
+        # Keep shared address details when the new contact has no own entry.
+        # Never pass another person's private number or email to the new one.
+        shared_email = _to_str(address.email).casefold() in {
+            _to_str(postal.get("email")).casefold(), _to_str(address.customer.email).casefold(),
+        }
+        shared_phone = _to_str(address.phone) == _to_str(postal.get("phone"))
+        address.email = _to_str(contact.get("email")) or (address.email if shared_email else "")
+        address.phone = _to_str(contact.get("phone")) or (address.phone if shared_phone else "")
+        fields = ["first_name", "last_name", "title", "email", "phone", "updated_at"]
+        old_name = " ".join(old).strip()
+        if old_name and _to_str(address.name1).casefold() != "firma":
+            for key in ("name1", "name2"):
+                if (
+                    _to_str(getattr(address, key)).casefold() == old_name.casefold()
+                    and old_name.casefold() != _to_str(address.company).casefold()
+                ):
+                    setattr(address, key, " ".join(selected).strip())
+                    fields.append(key)
+        address.save(update_fields=fields)
 
     def update_microtech_address_mapping(
         self,
@@ -1310,6 +1610,8 @@ class CustomerIdUpdateService(BaseService):
                 raise ValueError("Diese microtech-Anschrift/Ansprechpartner-Zuordnung ist bereits vergeben.")
 
         old_mapping = {"ans_nr": address.erp_ans_nr, "asp_nr": address.erp_asp_nr}
+        number = _to_str(address.customer.erp_nr)
+        address.erp_nr = int(number) if number.isdecimal() else None
         address.erp_ans_nr = ans_nr
         address.erp_asp_nr = asp_nr
         address.erp_ans_id = None
@@ -1317,6 +1619,7 @@ class CustomerIdUpdateService(BaseService):
         address.erp_combined_id = None
         address.save(
             update_fields=[
+                "erp_nr",
                 "erp_ans_nr",
                 "erp_asp_nr",
                 "erp_ans_id",
@@ -1371,12 +1674,19 @@ class CustomerSyncDirectionService(BaseService):
             salutation.get("displayName") if isinstance(salutation, dict) else ""
         )
         full_name = f"{_to_str(address_data.get('firstName'))} {_to_str(address_data.get('lastName'))}".strip()
+        company = _to_str(address_data.get("company"))
+        if not company or company.casefold() == "firma":
+            # A previous export could write the Microtech salutation "Firma"
+            # to SW6. Keep the company already known for this exact address.
+            company = CustomerWebshopMappingService.company_name(address=address)
+            if not company and _to_str(address_data.get("company")).casefold() == "firma":
+                company = customer.company if customer.company.casefold() != "firma" else ""
 
         address.api_id = api_id
         address.title = salutation_name or address.title
-        address.company = _to_str(address_data.get("company"))
-        address.name1 = _to_str(address_data.get("company")) or full_name
-        address.name2 = full_name if _to_str(address_data.get("company")) else ""
+        address.company = company
+        address.name1 = company or full_name
+        address.name2 = full_name if company else ""
         address.department = _to_str(address_data.get("department"))
         address.street = _to_str(address_data.get("street"))
         address.postal_code = _to_str(address_data.get("zipcode"))
@@ -1386,8 +1696,8 @@ class CustomerSyncDirectionService(BaseService):
         address.first_name = _to_str(address_data.get("firstName"))
         address.last_name = _to_str(address_data.get("lastName"))
         address.phone = _to_str(address_data.get("phoneNumber"))
-        address.is_invoice = api_id == default_billing_id
-        address.is_shipping = api_id == default_shipping_id
+        address.is_invoice = api_id.lower() == default_billing_id
+        address.is_shipping = api_id.lower() == default_shipping_id
 
     @staticmethod
     def _apply_shopware_customer(
@@ -1403,9 +1713,11 @@ class CustomerSyncDirectionService(BaseService):
         company = _to_str(customer_data.get("company"))
         customer_group = customer_data.get("group") or {}
 
-        if "company" in customer_data:
+        if company and company.casefold() != "firma":
             customer.company = company
-        customer.name = company or f"{first_name} {last_name}".strip() or customer.name
+        elif customer.company.casefold() == "firma":
+            customer.company = ""
+        customer.name = customer.company or f"{first_name} {last_name}".strip() or customer.name
         customer.email = _to_str(customer_data.get("email")) or customer.email
         customer.api_id = shopware_customer_id
         if isinstance(customer_group, dict) and "displayGross" in customer_group:
@@ -1432,57 +1744,28 @@ class CustomerSyncDirectionService(BaseService):
         ID before the selected address is added.
         """
         from orders.services.order_sync import _normalize_entity
-        from shopware.services import CustomerService
 
-        requested_customer_id = _to_str(shopware_customer_id).lower()
-        requested_address_id = _to_str(shopware_address_id).lower()
-        if not _UUID_RE.fullmatch(requested_customer_id):
-            raise ValueError("Eine gültige Shopware-Kunden-ID ist erforderlich.")
-        if not _UUID_RE.fullmatch(requested_address_id):
-            raise ValueError("Eine gültige Shopware-Adress-ID ist erforderlich.")
-
-        response = CustomerService().get_by_id(requested_customer_id)
-        data = (response or {}).get("data", []) or []
-        if not data:
-            raise ValueError("Kunde nicht in Shopware gefunden.")
-
-        raw = _normalize_entity(data[0])
-        resolved_customer_id = _to_str(raw.get("id")).lower()
-        if not _UUID_RE.fullmatch(resolved_customer_id):
-            raise ValueError("Shopware hat keine gültige Kunden-ID geliefert.")
-        if resolved_customer_id != requested_customer_id:
-            raise ValueError("Die geladene Shopware-Kunden-ID stimmt nicht mit der Auswahl überein.")
+        ids = CustomerIdUpdateService()
+        requested_customer_id = ids._shopware_uuid(shopware_customer_id, "Kunden-ID")
+        requested_address_id = ids._shopware_uuid(shopware_address_id, "Adress-ID")
+        verified = ids._verified_shopware_customer(requested_customer_id)
+        address_data = _normalize_entity(ids._verify_shopware_address(verified, requested_address_id))
+        address_data["id"] = requested_address_id
+        raw = _normalize_entity(verified)
         customer_number = _to_str(raw.get("customerNumber"))
         if not customer_number:
             raise ValueError("Shopware hat keine Kundennummer für den Kunden geliefert.")
 
-        addresses_raw = raw.get("addresses") or []
-        if isinstance(addresses_raw, dict):
-            addresses_raw = addresses_raw.get("data") or []
-        addresses_raw = _normalize_entity(addresses_raw) if isinstance(addresses_raw, list) else []
-        address_data = next(
-            (
-                candidate for candidate in addresses_raw
-                if isinstance(candidate, dict)
-                and _to_str(candidate.get("id")).lower() == requested_address_id
-            ),
-            None,
-        )
-        if not address_data:
-            raise ValueError("Die ausgewählte Adresse gehört nicht zum Shopware-Kunden.")
-
-        default_billing_id = _to_str(raw.get("defaultBillingAddressId")).lower()
-        default_shipping_id = _to_str(raw.get("defaultShippingAddressId")).lower()
+        default_billing_id = _to_str(raw.get("defaultBillingAddressId")).replace("-", "").lower()
+        default_shipping_id = _to_str(raw.get("defaultShippingAddressId")).replace("-", "").lower()
         with transaction.atomic():
-            customer = Customer.objects.select_for_update().filter(
-                api_id__iexact=requested_customer_id,
-            ).first()
+            customer = ids._shopware_links(Customer, requested_customer_id).select_for_update().first()
             customer_created = False
             if not customer:
                 # A record with the same customer number but no SW6 ID can be
                 # safely linked. A different existing SW6 ID is never replaced.
                 customer = Customer.objects.select_for_update().filter(erp_nr=customer_number).first()
-                if customer and customer.api_id and customer.api_id.lower() != requested_customer_id:
+                if customer and customer.api_id:
                     raise ValueError(
                         "Die lokale Shopware-Kunden-ID stimmt nicht mit dem SW6-Kunden überein. "
                         "Bitte zuerst die Kunden-ID prüfen."
@@ -1491,14 +1774,12 @@ class CustomerSyncDirectionService(BaseService):
                     customer = Customer(erp_nr=customer_number)
                     customer_created = True
 
-            if customer.api_id and customer.api_id.lower() != requested_customer_id:
-                raise ValueError(
-                    "Die lokale Shopware-Kunden-ID stimmt nicht mit dem SW6-Kunden überein. "
-                    "Bitte zuerst die Kunden-ID prüfen."
-                )
-            if Customer.objects.filter(api_id__iexact=requested_customer_id).exclude(pk=customer.pk).exists():
-                raise ValueError("Die Shopware-Kunden-ID ist bereits einem anderen Django-Kunden zugeordnet.")
-
+            ids._check_customer_link(customer.pk, requested_customer_id)
+            address = (
+                ids._shopware_links(Address, requested_address_id).select_for_update().filter(customer=customer).first()
+                if customer.pk else None
+            )
+            ids._check_address_link(address.pk if address else None, requested_address_id)
             self._apply_shopware_customer(
                 customer,
                 raw,
@@ -1506,12 +1787,7 @@ class CustomerSyncDirectionService(BaseService):
             )
             customer.save()
 
-            address = Address.objects.filter(
-                customer=customer, api_id__iexact=requested_address_id,
-            ).first()
             if not address:
-                if Address.objects.filter(api_id__iexact=requested_address_id).exclude(customer=customer).exists():
-                    raise ValueError("Die Shopware-Adresse ist bereits einem anderen Django-Kunden zugeordnet.")
                 address = Address(customer=customer)
 
             self._apply_shopware_address(
@@ -1604,20 +1880,25 @@ class CustomerSyncDirectionService(BaseService):
     def _shopware_address_payload(
         address: Address,
         *,
-        country_id: str,
-        salutation_id: str,
+        country_id: str = "",
+        salutation_id: str = "",
+        existing: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Map one Django address to the Shopware customer-address payload."""
+        company = CustomerWebshopMappingService.company_name(address=address)
+        existing = existing or {}
         payload: dict[str, Any] = {
-            "firstName": address.first_name or address.name1 or ".",
-            "lastName": address.last_name or address.name2 or ".",
+            "firstName": address.first_name or existing.get("firstName") or (address.name1 if not company else "") or ".",
+            "lastName": address.last_name or existing.get("lastName") or (address.name2 if not company else "") or ".",
             "street": address.street or ".",
             "zipcode": address.postal_code or ".",
             "city": address.city or ".",
-            "company": address.name1 if address.name2 else "",
-            "countryId": country_id,
-            "salutationId": salutation_id,
+            "company": company,
         }
+        if country_id:
+            payload["countryId"] = country_id
+        if salutation_id:
+            payload["salutationId"] = salutation_id
         if address.department:
             payload["department"] = address.department
         if address.email:
@@ -1666,38 +1947,30 @@ class CustomerSyncDirectionService(BaseService):
 
         service = CustomerService()
         response = service.get_by_customer_number(erp_nr)
-        data = (response or {}).get("data", []) or []
-        if not data:
-            raise ValueError(f"Kunde {erp_nr} nicht in Shopware gefunden.")
-
-        raw = _normalize_entity(data[0])
-        shopware_customer_id = _to_str(raw.get("id")).lower()
-        if not _UUID_RE.fullmatch(shopware_customer_id):
-            raise ValueError("Shopware hat keine gültige Kunden-ID geliefert.")
-        if customer.api_id and customer.api_id.lower() != shopware_customer_id:
+        ids = CustomerIdUpdateService()
+        verified = ids._shopware_customer_result(response, number=erp_nr)
+        raw = _normalize_entity(verified)
+        shopware_customer_id = verified["id"]
+        if customer.api_id and ids._shopware_uuid(customer.api_id, "Kunden-ID") != shopware_customer_id:
             raise ValueError(
                 "Die lokale Shopware-Kunden-ID stimmt nicht mit dem SW6-Kunden überein. "
                 "Bitte zuerst die Kunden-ID prüfen."
             )
-        if Customer.objects.filter(api_id__iexact=shopware_customer_id).exclude(pk=customer.pk).exists():
-            raise ValueError("Die Shopware-Kunden-ID ist bereits einem anderen Django-Kunden zugeordnet.")
-
-        addresses_raw = raw.get("addresses") or []
-        if isinstance(addresses_raw, dict):
-            addresses_raw = addresses_raw.get("data") or []
-        addresses_raw = _normalize_entity(addresses_raw) if isinstance(addresses_raw, list) else []
-        shopware_addresses = [item for item in addresses_raw if isinstance(item, dict)]
-        shopware_by_id = {
-            _to_str(item.get("id")).lower(): item
-            for item in shopware_addresses
-            if _to_str(item.get("id"))
-        }
+        ids._check_customer_link(customer.pk, shopware_customer_id)
+        shopware_by_id = ids._shopware_address_index(verified)
         # The stored SW6 address id is the sole indicator: if it is set we upsert
         # under exactly that id (patch when it still exists in SW6, otherwise
         # insert it with the same id). When it is empty a fresh id is generated
         # and a new address is created. Matching by street/zip is deliberately
         # avoided so unrelated addresses at the same location are never touched.
-        shopware_address = shopware_by_id.get(address.api_id.lower()) if address.api_id else None
+        shopware_address_id = (
+            ids._shopware_uuid(address.api_id, "Adress-ID") if address.api_id
+            else self._generated_shopware_address_id(address)
+        )
+        if shopware_address_id == shopware_customer_id:
+            raise ValueError("Kunden-ID und Adress-ID dürfen nicht identisch sein.")
+        ids._check_address_link(address.pk, shopware_address_id)
+        shopware_address = _normalize_entity(shopware_by_id.get(shopware_address_id))
 
         country_id = self._shopware_country_id(service, address.country_code)
         salutation_id = self._shopware_salutation_id(service, raw)
@@ -1705,16 +1978,15 @@ class CustomerSyncDirectionService(BaseService):
             address,
             country_id=country_id,
             salutation_id=salutation_id,
+            existing=shopware_address,
         )
 
         if shopware_address:
-            shopware_address_id = _to_str(shopware_address.get("id"))
             service.request_patch(f"/customer-address/{shopware_address_id}", payload=payload)
             created = False
         else:
             # A stored SW6 id that no longer exists in SW6 is re-created under the
             # same id; without a stored id a fresh one is generated.
-            shopware_address_id = _to_str(address.api_id) or self._generated_shopware_address_id(address)
             payload["id"] = shopware_address_id
             payload["customerId"] = shopware_customer_id
             service.request_post("/customer-address", payload=payload)
@@ -1762,6 +2034,7 @@ class CustomerSyncDirectionService(BaseService):
         django_address_id: int,
         role: str,
         follow_shopware: bool = False,
+        expected_defaults: list[int] | None = None,
     ) -> dict[str, Any]:
         """Set one fully mapped address as billing or shipping in all systems.
 
@@ -1769,7 +2042,6 @@ class CustomerSyncDirectionService(BaseService):
         address ID and the Microtech address sub-number.  This prevents a
         default selection from being applied to unrelated addresses.
         """
-        from orders.services.order_sync import _normalize_entity
         from microtech.services import microtech_connection
         from shopware.services import CustomerService
 
@@ -1795,12 +2067,12 @@ class CustomerSyncDirectionService(BaseService):
         customer = address.customer
         if customer.erp_nr != erp_nr:
             raise ValueError("Die ausgewählte Adresse gehört nicht zu diesem Django-Kunden.")
-        shopware_address_id = _to_str(address.api_id).lower()
-        if not _UUID_RE.fullmatch(shopware_address_id):
+        if not _UUID_RE.fullmatch(_to_str(address.api_id)):
             raise ValueError(
                 "Die Adresse ist noch nicht lückenlos mit Shopware verknüpft. "
                 "Bitte zuerst die SW6-Adresszuordnung herstellen."
             )
+        shopware_address_id = CustomerIdUpdateService._shopware_uuid(address.api_id, "Adress-ID")
         try:
             microtech_address_number = int(address.erp_ans_nr)
         except (TypeError, ValueError) as exc:
@@ -1813,31 +2085,18 @@ class CustomerSyncDirectionService(BaseService):
 
         shopware_service = CustomerService()
         response = shopware_service.get_by_customer_number(erp_nr)
-        data = (response or {}).get("data", []) or []
-        if not data:
-            raise ValueError(f"Kunde {erp_nr} nicht in Shopware gefunden.")
-        shopware_customer = _normalize_entity(data[0])
-        shopware_customer_id = _to_str(shopware_customer.get("id")).lower()
-        if not _UUID_RE.fullmatch(shopware_customer_id):
-            raise ValueError("Shopware hat keine gültige Kunden-ID geliefert.")
-        if customer.api_id and customer.api_id.lower() != shopware_customer_id:
+        shopware_customer = CustomerIdUpdateService._shopware_customer_result(response, number=erp_nr)
+        shopware_customer_id = shopware_customer["id"]
+        if not customer.api_id or CustomerIdUpdateService._shopware_uuid(customer.api_id, "Kunden-ID") != shopware_customer_id:
             raise ValueError(
                 "Die lokale Shopware-Kunden-ID stimmt nicht mit dem SW6-Kunden überein. "
                 "Bitte zuerst die Kunden-ID prüfen."
             )
 
-        addresses_raw = shopware_customer.get("addresses") or []
-        if isinstance(addresses_raw, dict):
-            addresses_raw = addresses_raw.get("data") or []
-        addresses_raw = _normalize_entity(addresses_raw) if isinstance(addresses_raw, list) else []
-        shopware_address_ids = {
-            _to_str(item.get("id")).lower()
-            for item in addresses_raw
-            if isinstance(item, dict) and _to_str(item.get("id"))
-        }
-        if shopware_address_id not in shopware_address_ids:
+        shopware_addresses = CustomerIdUpdateService._shopware_address_index(shopware_customer)
+        if shopware_address_id not in shopware_addresses:
             raise ValueError("Die SW6-Adresse gehört nicht zu diesem Shopware-Kunden.")
-        if follow_shopware and _to_str(shopware_customer.get(shopware_field)).lower() != shopware_address_id:
+        if follow_shopware and _to_str(shopware_customer.get(shopware_field)).replace("-", "").lower() != shopware_address_id:
             raise ValueError("Die Shopware-Standardadresse wurde geändert. Bitte erneut suchen.")
 
         from customer.services.customer_upsert_microtech import (
@@ -1847,6 +2106,9 @@ class CustomerSyncDirectionService(BaseService):
         contact_service = CustomerUpsertMicrotechService()
         with microtech_connection() as microtech_client:
             remote = contact_service._customer_from_result(microtech_client.request_customer(erp_nr))
+            if _to_str(remote.get("customerNumber")) != erp_nr:
+                raise ValueError("Microtech lieferte nicht den ausgewählten Kunden.")
+            contact_service._validate_customer_inventory(remote, int(erp_nr))
             remote_addresses = remote.get("addresses")
             if not isinstance(remote_addresses, list):
                 raise ValueError("Microtech lieferte keine vollständige Anschriftenliste.")
@@ -1857,19 +2119,23 @@ class CustomerSyncDirectionService(BaseService):
             )
             if selected_remote is None:
                 raise ValueError("Die ausgewählte Microtech-Anschrift existiert nicht mehr.")
+            if expected_defaults is not None:
+                flags = contact_service._contact_flags(
+                    selected_remote.get("contacts"), int(erp_nr), microtech_address_number,
+                )
+                if sorted(nr for nr, active in flags.items() if active) != expected_defaults:
+                    raise ValueError("Der Standard hat sich geändert. Bitte erneut prüfen.")
             other_shopware_field = (
                 "defaultShippingAddressId" if role == "billing"
                 else "defaultBillingAddressId"
             )
-            other_shopware_id = _to_str(shopware_customer.get(other_shopware_field)).lower()
+            other_shopware_id = _to_str(shopware_customer.get(other_shopware_field)).lower().replace("-", "")
             other_local = None
-            if _UUID_RE.fullmatch(other_shopware_id):
+            if other_shopware_id in shopware_addresses:
                 if other_shopware_id == shopware_address_id:
                     other_local = address
                 else:
-                    other_candidates = Address.objects.filter(
-                        customer=customer, api_id__iexact=other_shopware_id,
-                    )
+                    other_candidates = CustomerIdUpdateService._shopware_links(Address, other_shopware_id).filter(customer=customer)
                     other_role = "is_shipping" if role == "billing" else "is_invoice"
                     flagged = other_candidates.filter(**{other_role: True})
                     flagged_count = flagged.count()
@@ -1894,28 +2160,15 @@ class CustomerSyncDirectionService(BaseService):
             billing_number = microtech_address_number if role == "billing" else other_number
             selected_contact = _mt_int(address.erp_asp_nr)
             other_contact = _mt_int(other_local.erp_asp_nr)
-            if selected_contact is None:
-                raise ValueError(
-                    "Der ausgewählten Bridge-Adresse fehlt die Microtech-Ansprechpartnernummer. "
-                    "Bitte zuerst den Ansprechpartner zuordnen."
-                )
-            if other_contact is None:
-                other_remote = next(
-                    item for item in remote_addresses if isinstance(item, dict)
-                    and _mt_int(item.get("addressSubNumber")) == other_number
-                )
-                remote_defaults = [
-                    _mt_int(item.get("contactNumber"))
-                    for item in other_remote.get("contacts") or []
-                    if isinstance(item, dict) and item.get("isDefault")
-                    and _mt_int(item.get("contactNumber")) is not None
-                ]
-                if len(remote_defaults) != 1:
-                    raise ValueError(
-                        "Der anderen Standardanschrift fehlt ein eindeutiger Microtech-Ansprechpartner. "
-                        "Bitte zuerst den Ansprechpartner zuordnen."
-                    )
-                other_contact = remote_defaults[0]
+            if other_contact is None and other_number != microtech_address_number:
+                other_remote = next(item for item in remote_addresses
+                                    if _mt_int(item["addressSubNumber"]) == other_number)
+                flags = contact_service._contact_flags(other_remote.get("contacts"), int(erp_nr), other_number)
+                current = [number for number, active in flags.items() if active]
+                if flags and len(current) != 1:
+                    raise ValueError("Der anderen Standardanschrift fehlt ein eindeutiger Microtech-Ansprechpartner.")
+                if current:
+                    other_contact = current[0]
             contact_pairs = {
                 (sub_number, contact_number)
                 for sub_number, contact_number in (
@@ -1926,16 +2179,27 @@ class CustomerSyncDirectionService(BaseService):
             }
             if len({sub for sub, _ in contact_pairs}) != len(contact_pairs):
                 raise ValueError("Eine Microtech-Anschrift kann nur einen Standard-Ansprechpartner haben.")
-            for sub_number, contact_number in contact_pairs:
-                remote_address = next(
+            for sub_number in {microtech_address_number, other_number}:
+                matched_addresses = [
                     item for item in remote_addresses if isinstance(item, dict)
                     and _mt_int(item.get("addressSubNumber")) == sub_number
-                )
-                if not any(
+                ]
+                if len(matched_addresses) != 1 or not isinstance(matched_addresses[0].get("contacts"), list):
+                    raise ValueError("Microtech lieferte keine eindeutige Anschrift mit Ansprechpartnern.")
+                contacts = matched_addresses[0]["contacts"]
+                contact_number = dict(contact_pairs).get(sub_number)
+                if contact_number is None:
+                    if contacts:
+                        raise ValueError(
+                            f"Bitte für AnsNr {sub_number} zuerst den Microtech-Ansprechpartner zuordnen."
+                        )
+                    continue
+                if sum(
                     isinstance(item, dict) and _mt_int(item.get("contactNumber")) == contact_number
-                    for item in remote_address.get("contacts") or []
-                ):
-                    raise ValueError("Ein ausgewählter Microtech-Ansprechpartner existiert nicht mehr.")
+                    for item in contacts
+                ) != 1:
+                    raise ValueError("Ein ausgewählter Microtech-Ansprechpartner ist nicht eindeutig vorhanden.")
+                contact_service._contact_flags(contacts, int(erp_nr), sub_number)
             shipping_local = address if role == "shipping" else other_local
             billing_local = address if role == "billing" else other_local
             if shipping_local is None or billing_local is None:
@@ -1950,27 +2214,15 @@ class CustomerSyncDirectionService(BaseService):
                     shopware_customer_id,
                     {shopware_field: shopware_address_id},
                 )
-            for sub_number, contact_number in sorted(contact_pairs):
-                contact_service._clear_existing_default_contact_flags(
-                    client=microtech_client,
-                    address_number=int(erp_nr),
-                    customer=remote,
-                    address_sub_number=sub_number,
-                    selected_contact_number=contact_number,
-                )
-                microtech_client.update_contact_person(
-                    int(erp_nr), sub_number, contact_number,
-                    {"isDefault": True},
-                )
-            verified = contact_service.set_default_address_pair(
+            contact_service.set_default_address_pair(
                 client=microtech_client,
                 erp_nr=erp_nr,
                 shipping_ans_nr=shipping_number,
                 billing_ans_nr=billing_number,
                 tax_category=tax_category,
+                selected_contacts={sub: number for sub, number in contact_pairs if sub == microtech_address_number},
+                force=True,
             )
-            for sub_number, contact_number in contact_pairs:
-                contact_service.verify_selected_contact(verified, sub_number, contact_number)
 
         # Both remote writes are performed before Django changes its local
         # flags. A failed remote write therefore cannot make the comparison
@@ -1981,10 +2233,14 @@ class CustomerSyncDirectionService(BaseService):
             if not locked_customer:
                 raise ValueError("Django-Kunde wurde zwischenzeitlich geändert.")
             locked_addresses = locked_customer.addresses
-            locked_addresses.update(**{django_field: False})
-            # One Microtech postal address can have multiple contacts. Only
-            # the explicitly selected Bridge contact owns this default role.
-            locked_addresses.filter(pk=django_address_id).update(**{django_field: True})
+            # The verified pair can resolve both roles to the same contact.
+            # Do not keep another contact marked for the second role locally.
+            if other_shopware_id == shopware_address_id:
+                locked_addresses.update(is_shipping=False, is_invoice=False)
+                locked_addresses.filter(pk=django_address_id).update(is_shipping=True, is_invoice=True)
+            else:
+                locked_addresses.update(**{django_field: False})
+                locked_addresses.filter(pk=django_address_id).update(**{django_field: True})
 
         logger.info(
             "Address default synchronized: customer={} role={} django_address={} shopware_address={} microtech_ans_nr={}",
@@ -2004,74 +2260,73 @@ class CustomerSyncDirectionService(BaseService):
             "microtech_address_number": microtech_address_number,
         }
 
+    @staticmethod
+    def _linked_shopware_address(customer: Customer, api_id: str) -> Address | None:
+        rows = CustomerIdUpdateService._shopware_links(Address, api_id).filter(customer=customer)
+        if rows.count() > 1:
+            raise ValueError(
+                "Der Shopware-Adresse sind mehrere lokale Ansprechpartner zugeordnet. "
+                "Bitte die Zuordnung vor dem Import prüfen."
+            )
+        return rows.first()
+
     def _shopware_to_django(self, erp_nr: str) -> dict[str, Any]:
         """Import customer + addresses from Shopware into Django."""
+        from orders.services.order_sync import _normalize_entity
         from shopware.services import CustomerService
 
-        service = CustomerService()
-        response = service.get_by_customer_number(erp_nr)
-        data = (response or {}).get("data", []) or []
-        if not data:
-            raise ValueError(f"Kunde {erp_nr} nicht in Shopware gefunden.")
-
-        from orders.services.order_sync import _normalize_entity, _to_str as _os_to_str
-
-        raw = _normalize_entity(data[0])
-        customer_id = _os_to_str(raw.get("id"))
-        customer_number = _os_to_str(raw.get("customerNumber")) or erp_nr
-
-        customer = Customer.objects.filter(erp_nr=customer_number).first()
-        if not customer and customer_id:
-            customer = Customer.objects.filter(api_id=customer_id).first()
+        ids = CustomerIdUpdateService()
+        response = CustomerService().get_by_customer_number(erp_nr)
+        verified = ids._shopware_customer_result(response, number=erp_nr)
+        customer_id = verified["id"]
+        verified["addresses"] = list(ids._shopware_address_index(verified).values())
+        customer = Customer.objects.filter(erp_nr=erp_nr).first()
+        if customer and customer.api_id and ids._shopware_uuid(customer.api_id, "Kunden-ID") != customer_id:
+            raise ValueError("Die lokale Shopware-Kunden-ID stimmt nicht mit dem SW6-Kunden überein.")
         if not customer:
-            customer = Customer(erp_nr=customer_number)
+            customer = ids._shopware_links(Customer, customer_id).first() or Customer(erp_nr=erp_nr)
+        return self._import_shopware_customer(customer, _normalize_entity(verified), customer_id)
 
-        vat_ids = raw.get("vatIds") or []
-        first = _os_to_str(raw.get("firstName"))
-        last = _os_to_str(raw.get("lastName"))
-        company = _os_to_str(raw.get("company"))
-        if "company" in raw:
-            customer.company = company
-        customer.name = company or f"{first} {last}".strip() or customer.name
-        customer.email = _os_to_str(raw.get("email")) or customer.email
-        customer.api_id = customer_id or customer.api_id
-        customer_group = raw.get("group") or {}
-        customer.is_gross = bool(customer_group.get("displayGross", True))
-        customer.shopware_customer_group = _os_to_str(customer_group.get("name")) or customer.shopware_customer_group
-        customer.vat_id = _os_to_str(vat_ids[0]) if vat_ids else customer.vat_id
+    @transaction.atomic
+    def _import_shopware_customer(self, customer: Customer, raw: dict[str, Any], customer_id: str) -> dict[str, Any]:
+        CustomerIdUpdateService._check_customer_link(customer.pk, customer_id)
+        self._apply_shopware_customer(customer, raw, shopware_customer_id=customer_id)
         customer.save()
 
-        # Upsert addresses
-        addresses_raw = raw.get("addresses") or []
-        if isinstance(addresses_raw, dict):
-            addresses_raw = addresses_raw.get("data") or []
-        addresses_raw = _normalize_entity(addresses_raw) if isinstance(addresses_raw, list) else []
-
-        default_billing_id = _os_to_str(raw.get("defaultBillingAddressId"))
-        default_shipping_id = _os_to_str(raw.get("defaultShippingAddressId"))
+        addresses_raw = raw["addresses"]
+        default_billing_id = _to_str(raw.get("defaultBillingAddressId")).replace("-", "").lower()
+        default_shipping_id = _to_str(raw.get("defaultShippingAddressId")).replace("-", "").lower()
         addr_count = 0
         seen_addr_ids: set[int] = set()
 
         for addr_data in addresses_raw:
-            if not isinstance(addr_data, dict):
-                continue
-            api_id = _os_to_str(addr_data.get("id"))
-            if not api_id:
-                continue
-
-            # Match by api_id first, then by street+zip to avoid duplicates
-            addr = Address.objects.filter(customer=customer, api_id=api_id).first()
+            api_id = addr_data["id"]
+            addr = self._linked_shopware_address(customer, api_id)
+            CustomerIdUpdateService._check_address_link(addr.pk if addr else None, api_id)
             if not addr:
-                sw_street = _os_to_str(addr_data.get("street"))
-                sw_zip = _os_to_str(addr_data.get("zipcode"))
-                if sw_street and sw_zip:
-                    addr = Address.objects.filter(
-                        customer=customer, street=sw_street, postal_code=sw_zip,
-                    ).exclude(id__in=seen_addr_ids).first()
+                # Never borrow the first contact or another SW6 id at the
+                # same street. Only an unambiguous person can be linked.
+                fields = {
+                    "street": _to_str(addr_data.get("street")),
+                    "postal_code": _to_str(addr_data.get("zipcode")),
+                    "city": _to_str(addr_data.get("city")),
+                    "first_name": _to_str(addr_data.get("firstName")),
+                    "last_name": _to_str(addr_data.get("lastName")),
+                }
+                if all(fields.values()):
+                    unlinked = customer.addresses.filter(
+                        api_id="", **{f"{key}__iexact": value for key, value in fields.items()},
+                    )
+                    company = _to_str(addr_data.get("company")).casefold()
+                    matches = [
+                        row for row in unlinked
+                        if CustomerWebshopMappingService.company_name(address=row).casefold() == company
+                    ]
+                    if len(matches) == 1:
+                        addr = matches[0]
             if not addr:
                 addr = Address(customer=customer)
 
-            addr.api_id = api_id
             self._apply_shopware_address(
                 addr,
                 addr_data,
@@ -2083,15 +2338,20 @@ class CustomerSyncDirectionService(BaseService):
             seen_addr_ids.add(addr.pk)
             addr_count += 1
 
-        # Remove Django addresses that no longer exist in Shopware
+        # A Microtech contact can legitimately have no Shopware address.
         if seen_addr_ids:
-            from customer.services.customer_sync import CustomerSyncService
+            others = customer.addresses.exclude(id__in=seen_addr_ids)
+            others.filter(
+                erp_ans_nr__isnull=True, erp_ans_id__isnull=True,
+                billing_orders__isnull=True, shipping_orders__isnull=True,
+            ).exclude(api_id="").delete()
+            others.exclude(api_id="").update(api_id="")
+            if default_billing_id:
+                others.update(is_invoice=False)
+            if default_shipping_id:
+                others.update(is_shipping=False)
 
-            orphan_count = CustomerSyncService._delete_stale_addresses(customer, list(seen_addr_ids))
-            if orphan_count:
-                logger.info("Shopware->Django: {} removed {} orphan addresses", erp_nr, orphan_count)
-
-        logger.info("Shopware->Django: {} synced ({} addresses)", erp_nr, addr_count)
+        logger.info("Shopware->Django: {} synced ({} addresses)", customer.erp_nr, addr_count)
         return {"message": f"Kunde aus Shopware importiert ({addr_count} Adressen)"}
 
     def _django_to_shopware(self, erp_nr: str) -> dict[str, Any]:
@@ -2108,42 +2368,19 @@ class CustomerSyncDirectionService(BaseService):
         from shopware.services import CustomerService
         service = CustomerService()
 
-        # Auto-link: if no api_id, try to find Shopware customer by customerNumber
-        if not customer.api_id:
-            response = service.get_by_customer_number(erp_nr)
-            data = (response or {}).get("data", []) or []
-            if not data:
-                raise ValueError(f"Kunde {erp_nr} nicht in Shopware gefunden — kann nicht verknuepfen.")
-            sw_id = _to_str(_safe_attrs(data[0]).get("id") or data[0].get("id"))
-            if sw_id:
-                customer.api_id = sw_id
-                customer.save(update_fields=["api_id", "updated_at"])
-                logger.info("Django->Shopware: auto-linked {} -> {}", erp_nr, sw_id)
-
-        # Fetch existing Shopware addresses to match and get countryId/salutationId
-        sw_response = service.get_by_id(customer.api_id)
-        sw_data = (sw_response or {}).get("data", []) or []
-        sw_raw = _normalize_entity(sw_data[0]) if sw_data else {}
-        sw_addresses_raw = sw_raw.get("addresses") or []
-        if isinstance(sw_addresses_raw, dict):
-            sw_addresses_raw = sw_addresses_raw.get("data") or []
-        if isinstance(sw_addresses_raw, list):
-            sw_addresses_raw = [_normalize_entity(a) if isinstance(a, dict) else a for a in sw_addresses_raw]
-
-        # Build lookup: api_id -> sw_address, street+zip -> sw_address
-        sw_by_id: dict[str, dict] = {}
-        sw_by_location: dict[str, dict] = {}
+        ids = CustomerIdUpdateService()
+        if customer.api_id:
+            customer_id = ids._shopware_uuid(customer.api_id, "Kunden-ID")
+            verified = ids._shopware_customer_result(service.get_by_id(customer_id), customer_id=customer_id)
+        else:
+            verified = ids._shopware_customer_result(service.get_by_customer_number(erp_nr), number=erp_nr)
+            customer_id = verified["id"]
+        ids._check_customer_link(customer.pk, customer_id)
+        sw_raw = _normalize_entity(verified)
+        sw_by_id = _normalize_entity(ids._shopware_address_index(verified))
         default_country_id = ""
         default_salutation_id = ""
-        for swa in sw_addresses_raw:
-            if not isinstance(swa, dict):
-                continue
-            swa_id = _to_str(swa.get("id"))
-            if swa_id:
-                sw_by_id[swa_id] = swa
-            loc_key = f"{_to_str(swa.get('street'))}|{_to_str(swa.get('zipcode'))}".lower()
-            if loc_key and loc_key != "|":
-                sw_by_location[loc_key] = swa
+        for swa in sw_by_id.values():
             if not default_country_id:
                 default_country_id = _to_str(swa.get("countryId"))
             if not default_salutation_id:
@@ -2154,56 +2391,39 @@ class CustomerSyncDirectionService(BaseService):
 
         # Upsert Django addresses into Shopware
         django_addresses = list(customer.addresses.all())
-        addr_count = 0
-        for addr in django_addresses:
-            sw_match = None
-            if addr.api_id:
-                sw_match = sw_by_id.get(addr.api_id)
-            if not sw_match:
-                loc_key = f"{addr.street}|{addr.postal_code}".lower()
-                sw_match = sw_by_location.get(loc_key)
+        address_ids = [
+            ids._shopware_uuid(addr.api_id, "Adress-ID") if addr.api_id else self._generated_shopware_address_id(addr)
+            for addr in django_addresses
+        ]
+        if len(address_ids) != len(set(address_ids)):
+            raise ValueError("Mehrere lokale Ansprechpartner sind derselben Shopware-Adresse zugeordnet.")
+        for addr, api_id in zip(django_addresses, address_ids):
+            if api_id == customer_id:
+                raise ValueError("Kunden-ID und Adress-ID dürfen nicht identisch sein.")
+            ids._check_address_link(addr.pk, api_id)
+        if customer.api_id != customer_id:
+            customer.api_id = customer_id
+            customer.save(update_fields=["api_id", "updated_at"])
 
-            # Build payload
-            payload: dict[str, Any] = {
-                "firstName": addr.first_name or addr.name1 or ".",
-                "lastName": addr.last_name or addr.name2 or ".",
-                "street": addr.street or ".",
-                "zipcode": addr.postal_code or ".",
-                "city": addr.city or ".",
-                "company": addr.name1 if addr.name2 else "",
-            }
-            if addr.phone:
-                payload["phoneNumber"] = addr.phone
+        addr_count = 0
+        for addr, sw_addr_id in zip(django_addresses, address_ids):
+            sw_match = sw_by_id.get(sw_addr_id)
+            payload = self._shopware_address_payload(addr, existing=sw_match)
 
             if sw_match:
                 # Update existing Shopware address
-                sw_addr_id = _to_str(sw_match.get("id"))
-                if sw_addr_id:
-                    try:
-                        service.request_patch(f"/customer-address/{sw_addr_id}", payload=payload)
-                        if not addr.api_id:
-                            addr.api_id = sw_addr_id
-                            addr.save(update_fields=["api_id", "updated_at"])
-                        addr_count += 1
-                    except Exception as exc:
-                        logger.warning("Django->Shopware: failed to update address {}: {}", sw_addr_id, exc)
+                service.request_patch(f"/customer-address/{sw_addr_id}", payload=payload)
             else:
                 # Create new address in Shopware
+                payload["id"] = sw_addr_id
                 payload["customerId"] = customer.api_id
                 payload["countryId"] = default_country_id
                 payload["salutationId"] = default_salutation_id
-                try:
-                    result = service.request_post("/customer-address", payload=payload)
-                    # Extract new address ID from response
-                    new_id = ""
-                    if isinstance(result, dict):
-                        new_id = _to_str(result.get("data", {}).get("id") if isinstance(result.get("data"), dict) else result.get("id"))
-                    if new_id:
-                        addr.api_id = new_id
-                        addr.save(update_fields=["api_id", "updated_at"])
-                    addr_count += 1
-                except Exception as exc:
-                    logger.warning("Django->Shopware: failed to create address for {}: {}", erp_nr, exc)
+                service.request_post("/customer-address", payload=payload)
+            if not addr.api_id:
+                addr.api_id = sw_addr_id
+                addr.save(update_fields=["api_id", "updated_at"])
+            addr_count += 1
 
         service.update_customer_number(customer.api_id, erp_nr)
         logger.info("Django->Shopware: {} synced ({} addresses)", erp_nr, addr_count)
@@ -2236,9 +2456,13 @@ class CustomerSyncDirectionService(BaseService):
         from microtech.services import microtech_connection
 
         svc = CustomerUpsertMicrotechService()
+        shipping = svc._unique_default_address(customer, "is_shipping")
+        billing = svc._unique_default_address(customer, "is_invoice")
+        if len(all_addresses) > 1 and (not shipping or not billing):
+            raise ValueError("Bitte zuerst Liefer- und Rechnungsanschrift mit eindeutigem Ansprechpartner auswählen.")
+        shipping = shipping or all_addresses[0]
+        billing = billing or shipping
         with microtech_connection() as client:
-            shipping = customer.shipping_address or all_addresses[0]
-            billing = customer.billing_address or shipping
             result = svc.upsert_customer(
                 customer,
                 shipping_address=shipping,
@@ -2246,21 +2470,32 @@ class CustomerSyncDirectionService(BaseService):
                 erp=client,
             )
             address_number = int(result.erp_nr)
+            written_addresses = {result.shipping_ans_nr, result.billing_ans_nr}
+            written_pairs = {
+                (result.shipping_ans_nr, shipping.erp_asp_nr),
+                (result.billing_ans_nr, billing.erp_asp_nr),
+            }
             for addr in all_addresses:
                 if addr.pk in {shipping.pk, billing.pk}:
                     continue
-                svc._upsert_postal_address_graphql(
-                    client=client,
-                    address_number=address_number,
-                    address=addr,
-                    # The pair selected above is the only default pair.
-                    is_shipping=False,
-                    is_invoice=False,
-                    na1_mode="auto",
-                    na1_static_value="",
-                    known_address_sub_numbers=result.known_address_sub_numbers,
-                    include_email=bool(addr.is_shipping),
-                )
+                if addr.erp_asp_nr is not None and (addr.erp_ans_nr, addr.erp_asp_nr) in written_pairs:
+                    continue
+                if addr.erp_ans_nr in written_addresses:
+                    # Updating the postal address again with both roles false
+                    # would undo the defaults just verified for this AnsNr.
+                    svc._upsert_contact_person_graphql(
+                        client=client, address_number=address_number,
+                        address_sub_number=addr.erp_ans_nr, address=addr, make_default=False,
+                    )
+                else:
+                    written_addresses.add(svc._upsert_postal_address_graphql(
+                        client=client, address_number=address_number, address=addr,
+                        is_shipping=False, is_invoice=False, make_default=False,
+                        na1_mode="auto", na1_static_value="",
+                        known_address_sub_numbers=result.known_address_sub_numbers,
+                        include_email=False,
+                    ))
+                written_pairs.add((addr.erp_ans_nr, addr.erp_asp_nr))
 
         addr_count = len(all_addresses)
         msg = f"Kunde nach Microtech uebertragen ({addr_count} Adressen)"
@@ -2654,9 +2889,9 @@ class ShopwareCustomerMergeService(BaseService):
                 address.api_id.lower() for address in target_addresses if address.api_id
             }
             target_microtech_keys = {
-                (address.erp_ans_id, address.erp_asp_id)
+                (address.erp_ans_nr, address.erp_asp_nr)
                 for address in target_addresses
-                if address.erp_ans_id is not None
+                if address.erp_ans_nr is not None
             }
             for address in source_addresses:
                 if address.api_id and address.api_id.lower() in target_shopware_address_ids:
@@ -2664,19 +2899,20 @@ class ShopwareCustomerMergeService(BaseService):
                         "Die lokale Bereinigung wurde nicht ausgeführt: Eine SW6-Adresse ist bereits beim Django-Zielkunden vorhanden.",
                         code="GC_MERGE_DJANGO_CLEANUP_ADDRESS_CONFLICT", status=409,
                     )
-                microtech_key = (address.erp_ans_id, address.erp_asp_id)
-                if address.erp_ans_id is not None and microtech_key in target_microtech_keys:
+                microtech_key = (address.erp_ans_nr, address.erp_asp_nr)
+                if _to_str(address.erp_nr) == target.erp_nr and microtech_key in target_microtech_keys:
                     raise ShopwareMergeError(
                         "Die lokale Bereinigung wurde nicht ausgeführt: Eine Microtech-Adresszuordnung würde beim Zielkunden doppelt sein.",
                         code="GC_MERGE_DJANGO_CLEANUP_ADDRESS_CONFLICT", status=409,
                     )
 
             source_addresses_query = Address.objects.filter(customer=source)
+            _detach_previous_customer_keys(source_addresses_query, target.erp_nr)
             # The Shopware target keeps its own defaults. Do not turn a source
             # default into a second local standard address while moving it.
-            if any(address.is_invoice for address in target_addresses):
+            if any(address.is_invoice for address in target_addresses) or sum(a.is_invoice for a in source_addresses) > 1:
                 source_addresses_query.update(is_invoice=False)
-            if any(address.is_shipping for address in target_addresses):
+            if any(address.is_shipping for address in target_addresses) or sum(a.is_shipping for a in source_addresses) > 1:
                 source_addresses_query.update(is_shipping=False)
             addresses_moved = source_addresses_query.update(customer=target)
             orders_moved = Order.objects.filter(customer=source).update(customer=target)
