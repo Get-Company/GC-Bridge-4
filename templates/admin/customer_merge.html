@@ -102,7 +102,7 @@
     position: absolute;
     z-index: 2;
     top: 50%;
-    right: -2.05rem;
+    right: -2.25rem;
     display: inline-flex;
     width: 2rem;
     height: 2rem;
@@ -115,9 +115,14 @@
     color: #2563eb;
     box-shadow: 0 1px 3px rgb(15 23 42 / .16);
   }
+  .comparison-address-cell:has([data-transfer="from-shopware"]),
+  .comparison-address-cell:has([data-transfer="to-microtech"]) { padding-right: 2.45rem; }
+  .comparison-address-cell:has([data-transfer="from-microtech"]),
+  .comparison-address-cell:has([data-transfer="to-shopware"]) { padding-left: 2.45rem; }
+  .comparison-address-copy:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .comparison-address-copy:hover { background: #dbeafe; }
-  .comparison-address-copy:disabled { cursor: wait; opacity: .55; }
-  .comparison-address-copy-left { right: auto; left: -2.05rem; }
+  .comparison-address-copy:disabled { cursor: default; opacity: .5; }
+  .comparison-address-copy-left { right: auto; left: -2.25rem; }
   .comparison-address-empty { padding: .8rem 0; font-size: .75rem; color: #94a3b8; }
   .comparison-address-actions { min-height: 2.7rem; }
   .comparison-address-actions .comparison-empty { font-size: .75rem; }
@@ -373,6 +378,7 @@
   {# -- Results area ------------------------------------------------- #}
   <div id="results-area" class="hidden space-y-4">
     <div id="sw-merge-section"></div>
+    <div id="address-transfer-status" role="status" class="text-sm"></div>
     <div id="results-rows"></div>
     <div id="merge-section"></div>
   </div>
@@ -1101,56 +1107,37 @@ async function refetchRow(oldNr, newNr, {reloadShopware = false} = {}) {
   );
 }
 
-async function adoptShopwareAddress(erpNr, shopwareCustomerId, shopwareAddressId, button) {
-  if (!shopwareCustomerId) {
-    alert('Die Shopware-Kunden-ID fehlt. Bitte die Suche erneut ausführen.');
-    return;
-  }
-  const idleLabel = button.innerHTML;
+async function transferMergeAddress(button) {
+  const card = button.closest('[data-system][data-address-id]');
+  const {erpNr, addressId, contactId} = card.dataset;
+  const action = button.dataset.transfer;
+  const targets = {'from-shopware':'Bridge', 'from-microtech':'Bridge', 'to-microtech':'microtech', 'to-shopware':'SW6'};
+  const name = card.querySelector('.contact-person strong')?.textContent.trim();
+  const question = (name || 'Adresse') + ' mit Anschrift nach ' + targets[action] + ' übernehmen?';
+  const shared = action === 'to-microtech' ? '\nDie Postanschrift gilt dort für alle ihre Ansprechpartner.' : '';
+  if (!confirm(question + shared)) return;
+  const routes = {
+    'from-shopware': ['adopt-shopware-address', {erp_nr:erpNr, shopware_customer_id:searchData[erpNr]?.shopware?.id, shopware_address_id:addressId}],
+    'to-shopware': ['adopt-django-address', {erp_nr:erpNr, django_address_id:Number(addressId)}],
+    'from-microtech': ['transfer-microtech-address', {direction:'import', erp_nr:erpNr, ans_nr:Number(addressId),
+      asp_nr:contactId === '' ? null : Number(contactId)}],
+    'to-microtech': ['transfer-microtech-address', {direction:'export', erp_nr:erpNr, address_id:Number(addressId)}],
+  };
+  const [endpoint, body] = routes[action];
+  const status = document.getElementById('address-transfer-status');
+  const idle = button.innerHTML;
   button.disabled = true;
   button.innerHTML = spinner();
+  status.textContent = '';
   try {
-    const response = await fetch('/admin/customer-merge/api/adopt-shopware-address/', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF},
-      body: JSON.stringify({
-        shopware_customer_id: shopwareCustomerId,
-        shopware_address_id: shopwareAddressId,
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || 'Die Adresse konnte nicht übernommen werden.');
-    await refetchRow(erpNr, erpNr);
+    await postMergeAssignment(endpoint, body);
+    status.textContent = (name || 'Adresse') + ' nach ' + targets[action] + ' übernommen.';
   } catch (error) {
-    alert('Fehler: ' + error.message);
+    alert(error.message);
   } finally {
     button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function adoptDjangoAddress(erpNr, djangoAddressId, button) {
-  if (!searchData[erpNr]?.shopware?.id) {
-    alert('Der Kunde muss zuerst in Shopware vorhanden sein.');
-    return;
-  }
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const response = await fetch('/admin/customer-merge/api/adopt-django-address/', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF},
-      body: JSON.stringify({erp_nr: erpNr, django_address_id: djangoAddressId}),
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || 'Die Adresse konnte nicht übernommen werden.');
-    await refetchRow(erpNr, erpNr, {reloadShopware: true});
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
+    button.innerHTML = idle;
+    await refetchRow(erpNr, erpNr, {reloadShopware:action === 'to-shopware'});
   }
 }
 

@@ -638,12 +638,6 @@ UNFOLD = {
                         "link": reverse_lazy("admin:customer_merge"),
                         "permission": sidebar_model_view_permission("customer", "Customer"),
                     },
-                    {
-                        "title": _("Kundenmerge KI"),
-                        "icon": "auto_awesome",
-                        "link": reverse_lazy("admin:customer_merge_ai"),
-                        "permission": sidebar_model_view_permission("customer", "Customer"),
-                    },
                 ],
             },
             {

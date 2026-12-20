@@ -334,6 +334,29 @@ function synchronizedDefaultActions(nr, group) {
     ? {nr, id: group.django[0].id, defaults} : null;
 }
 
+function addressTransferArrows(nr, source, address) {
+  if (isContactPreview()) return '';
+  const row = searchData[nr] || {};
+  const person = address.contactName || address.label || '';
+  const arrow = (action, left, target, disabledReason = '') => {
+    const label = disabledReason || [person, address.street, 'Nach ' + target + ' übernehmen'].filter(Boolean).join(' · ');
+    return `<button type="button" class="comparison-address-copy${left ? ' comparison-address-copy-left' : ''}"
+      data-transfer="${action}" aria-label="${esc(label)}" title="${esc(label)}"
+      ${disabledReason ? 'disabled' : ''} onclick="transferMergeAddress(this)">
+      <span class="material-symbols-outlined" aria-hidden="true">${left ? 'arrow_back' : 'arrow_forward'}</span>
+    </button>`;
+  };
+  if (source === 'shopware' && address.id) return arrow('from-shopware', false, 'Bridge');
+  if (source === 'django' && address.id) {
+    return arrow('to-shopware', true, 'SW6', row.shopware?.id ? '' : 'Shopkunde fehlt.')
+      + arrow('to-microtech', false, 'microtech', String(row.microtech?.erp_nr) === String(nr) ? '' : 'microtech-Kunde fehlt.');
+  }
+  if (source === 'microtech' && address.microtechAddressNumber !== '' && (!address.contactCount || address.contacts.length)) {
+    return arrow('from-microtech', true, 'Bridge');
+  }
+  return '';
+}
+
 function comparisonAddressCard(nr, sysKey, address, defaultActions = null) {
   const groupId = `addr-group-${nr}-${sysKey}`;
   const choiceId = addressChoiceId(sysKey, address);
@@ -343,18 +366,6 @@ function comparisonAddressCard(nr, sysKey, address, defaultActions = null) {
         aria-label="${esc(choiceLabel)}" title="${esc(choiceLabel)}"
         onchange="toggleAddr(this, '${esc(nr)}', '${sysKey}')"
         ${addressSelection(nr, sysKey).has(choiceId) ? 'checked' : ''} style="flex-shrink:0">`
-    : '';
-  const copyToDjango = sysKey === 'shopware' && address.id
-    ? `<button type="button" class="comparison-address-copy" title="Diese SW6-Adresse nach GC-Bridge kopieren"
-        aria-label="Diese SW6-Adresse nach GC-Bridge kopieren" onclick="adoptShopwareAddress('${esc(nr)}', '${esc(searchData[nr]?.shopware?.id || '')}', '${esc(address.id)}', this)">
-        <span class="material-symbols-outlined" style="font-size:18px">arrow_forward</span>
-      </button>`
-    : '';
-  const copyToShopware = sysKey === 'django' && address.id && searchData[nr]?.shopware?.id
-    ? `<button type="button" class="comparison-address-copy comparison-address-copy-left" title="Diese GC-Bridge-Adresse nach SW6 kopieren"
-        aria-label="Diese GC-Bridge-Adresse nach SW6 kopieren" onclick="adoptDjangoAddress('${esc(nr)}', '${esc(address.id)}', this)">
-        <span class="material-symbols-outlined" style="font-size:18px">arrow_back</span>
-      </button>`
     : '';
   const mappings = sysKey === 'shopware'
     ? `<dl class="merge-identifiers merge-address-identifiers">${identifierRows([['SW6-Adress-ID', address.id]])}</dl>`
@@ -369,7 +380,7 @@ function comparisonAddressCard(nr, sysKey, address, defaultActions = null) {
   return `<article class="comparison-address-card ${contactCardClass(address)}" data-system="${esc(sysKey)}"
       data-address-id="${esc(sysKey === 'microtech' ? address.microtechAddressNumber : address.id)}"
       data-contact-id="${esc(address.contacts?.[0]?.microtechContactNumber ?? '')}" data-erp-nr="${esc(nr)}">
-    ${copyToDjango}${copyToShopware}${contactNotice(address)}
+    ${addressTransferArrows(nr, sysKey, address)}${contactNotice(address)}
     <div class="contact-content min-w-0">
       ${contactRoleBadges(address, defaultActions)}
       ${contactDetails(address, checkbox)}

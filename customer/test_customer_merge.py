@@ -1850,20 +1850,21 @@ class CustomerMergeDjangoMutationViewTest(SimpleTestCase):
         }))
         self.assertEqual(result.status_code, 200)
         service_class.return_value.import_shopware_address.assert_called_once_with(
-            shopware_customer_id="b" * 32, shopware_address_id="a" * 32,
+            shopware_customer_id="b" * 32, shopware_address_id="a" * 32, copy_only=True, expected_erp_nr="",
+            can_add_customer=True, can_add_address=True,
         )
 
     @patch("customer.views.CustomerSyncDirectionService")
     def test_adopt_django_address_calls_single_address_export(self, service_class):
         from customer.views import customer_adopt_django_address_api
 
-        service_class.return_value.export_django_address.return_value = {"shopware_address_id": "a" * 32}
+        service_class.return_value.copy_address_to_shopware.return_value = {"shopware_address_id": "a" * 32}
         result = customer_adopt_django_address_api(self.request({
             "erp_nr": "10001", "django_address_id": 42,
         }))
 
         self.assertEqual(result.status_code, 200)
-        service_class.return_value.export_django_address.assert_called_once_with(
+        service_class.return_value.copy_address_to_shopware.assert_called_once_with(
             erp_nr="10001", django_address_id=42,
         )
 
@@ -2051,7 +2052,7 @@ class ShopwareMergeBrowserStateTest(SimpleTestCase):
         template = (Path(__file__).resolve().parents[1] / "templates/admin/customer_merge.html").read_text()
         function = "async function refetchRow(" + template.split(
             "async function refetchRow(", 1
-        )[1].split("async function adoptShopwareAddress", 1)[0]
+        )[1].split("async function transferMergeAddress", 1)[0]
         harness = f"""
 const assert = require('node:assert/strict');
 let searchData = {{'10001': {{shopware: {{id: 'sw-id'}}, microtech: {{erp_nr: '10001'}}}}}};
@@ -2685,7 +2686,7 @@ const secondMicrotechHtml = comparisonAddressCard('10001', 'microtech', groups[1
 assert.ok(secondMicrotechHtml.includes('Max Mustermann'));
 const shopwareHtml = comparisonAddressCard('10001', 'shopware', groups[0].shopware[0]);
 assert.ok(shopwareHtml.includes('comparison-address-copy'));
-assert.ok(shopwareHtml.includes('adoptShopwareAddress'));
+assert.ok(shopwareHtml.includes('from-shopware'));
 assert.ok(shopwareHtml.includes('arrow_forward'));
 const comparisonHtml = renderComparisonRow('10001');
 assert.ok(comparisonHtml.includes('comparison-matrix'));

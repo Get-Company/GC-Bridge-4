@@ -8,6 +8,7 @@ from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import JsonResponse
+from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.utils import timezone
 from loguru import logger
@@ -70,7 +71,7 @@ def _with_django_source_cleanup(
 def customer_merge_view(request):
     context = {
         **admin.site.each_context(request),
-        "title": "Kunden Merge",
+        "title": "Kunden zusammenführen",
     }
     return TemplateResponse(request, "admin/customer_merge.html", context)
 
@@ -162,18 +163,7 @@ def customer_mapping_api(request):
 
 
 def customer_merge_ai_view(request):
-    """Separate API-backed workspace; the existing merge screen stays available."""
-    if not (
-        request.user.has_perm("customer.view_customer")
-        or request.user.has_perm("customer.change_customer")
-    ):
-        raise PermissionDenied
-    context = {
-        **admin.site.each_context(request),
-        "title": "Kundenmerge KI",
-        "customer_merge_ai": True,
-    }
-    return TemplateResponse(request, "admin/customer_merge_ai.html", context)
+    return redirect("admin:customer_merge")
 
 
 def customer_merge_ai_api(request):
@@ -772,10 +762,49 @@ def customer_sync_direction_api(request):
         return JsonResponse({"error": str(exc)}, status=500)
 
 
+def customer_transfer_microtech_address_api(request):
+    from customer.services.address_transfer import CustomerAddressTransferService
+
+    if request.method != "POST":
+        return JsonResponse({"error": "POST erforderlich."}, status=405)
+    if not request.user.has_perm("customer.change_address"):
+        raise PermissionDenied
+    try:
+        body = json.loads(request.body)
+        if not isinstance(body, dict):
+            raise ValueError("Ungültige Übertragung.")
+        erp_nr = body.get("erp_nr")
+        if not isinstance(erp_nr, str) or not erp_nr.isascii() or not erp_nr.isdecimal():
+            raise ValueError("Gültige microtech-Kundennummer erforderlich.")
+        transfer = CustomerAddressTransferService()
+        if body.get("direction") == "import":
+            ans, asp = body.get("ans_nr"), body.get("asp_nr")
+            if type(ans) is not int or ans < 0 or "asp_nr" not in body or (asp is not None and (type(asp) is not int or asp < 0)):
+                raise ValueError("Bitte Anschrift und Ansprechpartner prüfen.")
+            result = transfer.import_address(
+                erp_nr, ans, asp, can_add_customer=request.user.has_perm("customer.add_customer"),
+                can_add_address=request.user.has_perm("customer.add_address"),
+            )
+        elif body.get("direction") == "export" and type(body.get("address_id")) is int:
+            result = transfer.export_address(erp_nr, body["address_id"])
+        else:
+            raise ValueError("Ungültige Übertragungsrichtung oder Adresse.")
+        return JsonResponse({"success": True, **result})
+    except PermissionDenied:
+        raise
+    except (ValueError, GraphQLMicrotechError) as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+    except Exception:
+        logger.exception("Einzelübertragung zwischen Bridge und microtech fehlgeschlagen")
+        return JsonResponse({"error": "Übertragung nicht bestätigt. Bitte den neu geladenen Stand prüfen."}, status=503)
+
+
 def customer_adopt_shopware_address_api(request):
     """Copy one selected SW6 address and create its local customer when needed."""
     if request.method != "POST":
         return JsonResponse({"error": "POST erforderlich."}, status=405)
+    if not request.user.has_perm("customer.change_address"):
+        raise PermissionDenied
     try:
         body = json.loads(request.body)
         if not isinstance(body, dict):
@@ -784,9 +813,13 @@ def customer_adopt_shopware_address_api(request):
         shopware_address_id = str(body.get("shopware_address_id") or "").strip()
         result = CustomerSyncDirectionService().import_shopware_address(
             shopware_customer_id=shopware_customer_id,
-            shopware_address_id=shopware_address_id,
+            shopware_address_id=shopware_address_id, copy_only=True, expected_erp_nr=str(body.get("erp_nr") or "").strip(),
+            can_add_customer=request.user.has_perm("customer.add_customer"),
+            can_add_address=request.user.has_perm("customer.add_address"),
         )
         return JsonResponse({"success": True, **result})
+    except PermissionDenied:
+        raise
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     except Exception as exc:
@@ -798,13 +831,15 @@ def customer_adopt_django_address_api(request):
     """Copy one selected Django address to its existing SW6 customer."""
     if request.method != "POST":
         return JsonResponse({"error": "POST erforderlich."}, status=405)
+    if not request.user.has_perm("customer.change_address"):
+        raise PermissionDenied
     try:
         body = json.loads(request.body)
         if not isinstance(body, dict):
             raise ValueError("Ein JSON-Objekt ist erforderlich.")
         erp_nr = str(body.get("erp_nr") or "").strip()
         django_address_id = body.get("django_address_id")
-        result = CustomerSyncDirectionService().export_django_address(
+        result = CustomerSyncDirectionService().copy_address_to_shopware(
             erp_nr=erp_nr,
             django_address_id=django_address_id,
         )

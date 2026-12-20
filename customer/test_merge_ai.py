@@ -283,7 +283,7 @@ class MergeAIProviderTests(SimpleTestCase):
 
 
 class MergeAIViewTests(SimpleTestCase):
-    def test_sidebar_offers_both_merge_views_to_customer_staff_without_replacing_mapping(self):
+    def test_sidebar_offers_customer_merge_and_old_ai_link_redirects(self):
         from django.contrib import admin
         from django.urls import resolve, reverse
 
@@ -298,8 +298,10 @@ class MergeAIViewTests(SimpleTestCase):
                     if str(group['title']) == 'Kunden'
                     for item in group['items']
                 }
-                for name in ('customer_merge', 'customer_merge_ai'):
-                    self.assertEqual(items[reverse('admin:' + name)], bool(permission))
+                self.assertEqual(items[reverse('admin:customer_merge')], bool(permission))
+                self.assertNotIn(reverse('admin:customer_merge_ai'), items)
+        from customer.views import customer_merge_ai_view
+        self.assertEqual(customer_merge_ai_view(request).url, reverse('admin:customer_merge'))
         for name in ('customer_merge_ai', 'customer_merge_ai_api', 'customer_mapping', 'customer_mapping_api'):
             self.assertEqual(resolve(reverse('admin:' + name)).url_name, name)
 

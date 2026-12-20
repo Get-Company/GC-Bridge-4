@@ -92,32 +92,8 @@ class CustomerSyncService(BaseService):
                     "Microtech AdrNr {} AnsNr {} hat keinen eindeutigen Standard-Ansprechpartner. "
                     "Bridge-Standardrollen bleiben ungesetzt.", erp_nr, ans_nr,
                 )
-            postal_name1 = _to_str(postal.get("name1"))
-            postal_name2 = _to_str(postal.get("name2"))
             for contact in rows:
-                values = {
-                    "erp_nr": int(erp_nr),
-                    "erp_ans_nr": ans_nr,
-                    "erp_asp_nr": contact["asp_nr"],
-                    "name1": postal_name1, "name2": postal_name2,
-                    "name3": _to_str(postal.get("name3")),
-                    "department": contact["department"] or _to_str(postal.get("department")),
-                    "street": _to_str(postal.get("street")),
-                    "postal_code": _to_str(postal.get("zipCode")),
-                    "city": _to_str(postal.get("city")),
-                    "country_code": _to_str(postal.get("country")),
-                    "email": contact["email"] or _to_str(postal.get("email")),
-                    "title": contact["title"],
-                    "first_name": contact["first_name"],
-                    "last_name": contact["last_name"],
-                    "phone": contact["phone"] or _to_str(postal.get("phone")),
-                }
-                if postal_name1.casefold() == "firma":
-                    company = CustomerWebshopMappingService.company_name(
-                        address=Address(customer=customer, **values),
-                    )
-                    if company:
-                        values["company"] = company
+                values = self.address_values(customer, erp_nr, postal, contact)
                 address = self._upsert_local_address(
                     customer=customer, ans_id=None, ans_nr=ans_nr,
                     asp_id=None, asp_nr=contact["asp_nr"], defaults=values,
@@ -137,6 +113,36 @@ class CustomerSyncService(BaseService):
                 customer.addresses.filter(pk=address_id).update(**{role: True})
         self._delete_stale_addresses(customer, list(seen))
         return customer
+
+    @staticmethod
+    def address_values(customer, erp_nr, postal, contact):
+        ans_nr = int(postal["addressSubNumber"])
+        postal_name1 = _to_str(postal.get("name1"))
+        postal_name2 = _to_str(postal.get("name2"))
+        values = {
+            "erp_nr": int(erp_nr),
+            "erp_ans_nr": ans_nr,
+            "erp_asp_nr": contact["asp_nr"],
+            "name1": postal_name1, "name2": postal_name2,
+            "name3": _to_str(postal.get("name3")),
+            "department": contact["department"] or _to_str(postal.get("department")),
+            "street": _to_str(postal.get("street")),
+            "postal_code": _to_str(postal.get("zipCode")),
+            "city": _to_str(postal.get("city")),
+            "country_code": _to_str(postal.get("country")),
+            "email": contact["email"] or _to_str(postal.get("email")),
+            "title": contact["title"],
+            "first_name": contact["first_name"],
+            "last_name": contact["last_name"],
+            "phone": contact["phone"] or _to_str(postal.get("phone")),
+        }
+        if postal_name1.casefold() == "firma":
+            company = CustomerWebshopMappingService.company_name(
+                address=Address(customer=customer, **values),
+            )
+            if company:
+                values["company"] = company
+        return values
 
     @staticmethod
     def _delete_stale_addresses(customer: Customer, seen_local_address_ids: list[int]) -> int:

@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
+from django.core.exceptions import PermissionDenied
 from django.db import models, transaction
 
 from core.services import BaseService
@@ -660,10 +661,10 @@ class CustomerMergeSearchService(BaseService):
                     "postal_code": _to_str(address.get("zipCode")),
                     "city": _to_str(address.get("city")),
                     "country_code": _to_str(address.get("country")),
-                    "email": _to_str(address.get("email")) or _to_str(contact.get("email")),
+                    "email": _to_str(address.get("email")) or (_to_str(contact.get("email")) if len(contacts) == 1 else ""),
                     "firstName": _to_str(contact.get("firstName")),
                     "lastName": _to_str(contact.get("lastName")),
-                    "phone": _to_str(address.get("phone")) or _to_str(contact.get("phone")),
+                    "phone": _to_str(address.get("phone")) or (_to_str(contact.get("phone")) if len(contacts) == 1 else ""),
                     **roles,
                     "role_conflicts": conflicts,
                 }
@@ -797,7 +798,7 @@ class CustomerMergeSearchService(BaseService):
                     "zipcode": a.get("zipcode", ""),
                     "city": a.get("city", ""),
                     "countryIso": country_a.get("iso", ""),
-                    "email": a.get("email") or attrs.get("email", ""),
+                    "email": a.get("email") or "",
                     "phoneNumber": a.get("phoneNumber") or "",
                     "phone": a.get("phoneNumber", ""),
                     "is_shipping": address_id == default_shipping_id,
@@ -1661,6 +1662,7 @@ class CustomerSyncDirectionService(BaseService):
         customer: Customer,
         default_billing_id: str,
         default_shipping_id: str,
+        use_account_email: bool = True,
     ) -> None:
         """Copy the displayable address fields from a verified SW6 address."""
         api_id = _to_str(address_data.get("id"))
@@ -1692,7 +1694,7 @@ class CustomerSyncDirectionService(BaseService):
         address.postal_code = _to_str(address_data.get("zipcode"))
         address.city = _to_str(address_data.get("city"))
         address.country_code = _to_str(country.get("iso")) if isinstance(country, dict) else ""
-        address.email = _to_str(address_data.get("email")) or customer.email
+        address.email = _to_str(address_data.get("email")) or address.email or (customer.email if use_account_email else "")
         address.first_name = _to_str(address_data.get("firstName"))
         address.last_name = _to_str(address_data.get("lastName"))
         address.phone = _to_str(address_data.get("phoneNumber"))
@@ -1734,6 +1736,8 @@ class CustomerSyncDirectionService(BaseService):
         *,
         shopware_customer_id: str,
         shopware_address_id: str,
+        copy_only: bool = False, can_add_customer: bool = True, can_add_address: bool = True,
+        expected_erp_nr: str = "",
     ) -> dict[str, Any]:
         """Copy exactly one confirmed Shopware address into the matching local customer.
 
@@ -1756,6 +1760,9 @@ class CustomerSyncDirectionService(BaseService):
         if not customer_number:
             raise ValueError("Shopware hat keine Kundennummer für den Kunden geliefert.")
 
+        if expected_erp_nr and customer_number != expected_erp_nr:
+            raise ValueError("Die Shopware-Adresse gehört zu einer anderen Kundennummer.")
+
         default_billing_id = _to_str(raw.get("defaultBillingAddressId")).replace("-", "").lower()
         default_shipping_id = _to_str(raw.get("defaultShippingAddressId")).replace("-", "").lower()
         with transaction.atomic():
@@ -1771,36 +1778,46 @@ class CustomerSyncDirectionService(BaseService):
                         "Bitte zuerst die Kunden-ID prüfen."
                     )
                 if not customer:
+                    if not can_add_customer:
+                        raise PermissionDenied
                     customer = Customer(erp_nr=customer_number)
                     customer_created = True
 
+            if copy_only and customer.erp_nr != customer_number:
+                raise ValueError("Der verknüpfte Bridge-Kunde hat eine andere Kundennummer. Bitte die Zuordnung prüfen.")
             ids._check_customer_link(customer.pk, requested_customer_id)
             address = (
                 ids._shopware_links(Address, requested_address_id).select_for_update().filter(customer=customer).first()
                 if customer.pk else None
             )
             ids._check_address_link(address.pk if address else None, requested_address_id)
-            self._apply_shopware_customer(
-                customer,
-                raw,
-                shopware_customer_id=requested_customer_id,
-            )
-            customer.save()
+            if customer_created or not copy_only:
+                self._apply_shopware_customer(customer, raw, shopware_customer_id=requested_customer_id)
+                customer.save()
+            elif not customer.api_id:
+                customer.api_id = requested_customer_id
+                customer.save(update_fields=["api_id", "updated_at"])
 
+            if not address and copy_only:
+                from customer.services.address_transfer import existing_person_address
+                incoming = Address(customer=customer)
+                self._apply_shopware_address(incoming, address_data, customer=customer,
+                                             default_billing_id="", default_shipping_id="")
+                address = existing_person_address(customer.addresses.filter(api_id=""), incoming)
             if not address:
+                if not can_add_address:
+                    raise PermissionDenied
                 address = Address(customer=customer)
-
-            self._apply_shopware_address(
-                address,
-                address_data,
-                customer=customer,
-                default_billing_id=default_billing_id,
-                default_shipping_id=default_shipping_id,
-            )
+            roles = address.is_invoice, address.is_shipping
+            self._apply_shopware_address(address, address_data, customer=customer,
+                                         default_billing_id=default_billing_id, default_shipping_id=default_shipping_id,
+                                         use_account_email=not copy_only)
+            if copy_only:
+                address.is_invoice, address.is_shipping = roles
             address.save()
-            if address.is_invoice:
+            if not copy_only and address.is_invoice:
                 customer.addresses.exclude(pk=address.pk).update(is_invoice=False)
-            if address.is_shipping:
+            if not copy_only and address.is_shipping:
                 customer.addresses.exclude(pk=address.pk).update(is_shipping=False)
 
         logger.info(
@@ -1901,8 +1918,6 @@ class CustomerSyncDirectionService(BaseService):
             payload["salutationId"] = salutation_id
         if address.department:
             payload["department"] = address.department
-        if address.email:
-            payload["email"] = address.email
         if address.phone:
             payload["phoneNumber"] = address.phone
         return payload
@@ -1920,7 +1935,11 @@ class CustomerSyncDirectionService(BaseService):
             f"gc-bridge://shopware/customer-address/{address.customer_id}/{address.pk}",
         ).hex
 
-    def export_django_address(self, *, erp_nr: str, django_address_id: int) -> dict[str, Any]:
+    @transaction.atomic
+    def copy_address_to_shopware(self, *, erp_nr: str, django_address_id: int) -> dict[str, Any]:
+        return self.export_django_address(erp_nr=erp_nr, django_address_id=django_address_id, copy_only=True)
+
+    def export_django_address(self, *, erp_nr: str, django_address_id: int, copy_only: bool = False) -> dict[str, Any]:
         """Copy one confirmed Django address to its matching Shopware customer.
 
         This is deliberately the reverse of :meth:`import_shopware_address`:
@@ -1938,7 +1957,11 @@ class CustomerSyncDirectionService(BaseService):
         except (TypeError, ValueError) as exc:
             raise ValueError("Eine gültige Django-Adresse ist erforderlich.") from exc
 
-        address = Address.objects.select_related("customer").filter(pk=django_address_id).first()
+        addresses = Address.objects.select_related("customer")
+        if copy_only:
+            # Concurrent clicks for this person must share the same SW6 address identity.
+            addresses = addresses.select_for_update()
+        address = addresses.filter(pk=django_address_id).first()
         if not address:
             raise ValueError("Django-Adresse nicht gefunden.")
         customer = address.customer
@@ -1970,16 +1993,33 @@ class CustomerSyncDirectionService(BaseService):
         if shopware_address_id == shopware_customer_id:
             raise ValueError("Kunden-ID und Adress-ID dürfen nicht identisch sein.")
         ids._check_address_link(address.pk, shopware_address_id)
-        shopware_address = _normalize_entity(shopware_by_id.get(shopware_address_id))
+        shopware_address = _normalize_entity(shopware_by_id.get(shopware_address_id)) or {}
 
+        if copy_only and not all(_to_str(getattr(address, field)) for field in ("first_name", "last_name", "city", "street")):
+            raise ValueError("Shopware benötigt Vorname, Nachname, Straße und Ort.")
+        if copy_only and address.api_id and not shopware_address:
+            raise ValueError("Die gespeicherte SW6-Adress-ID fehlt bei diesem Shopkunden. Bitte die Zuordnung prüfen.")
         country_id = self._shopware_country_id(service, address.country_code)
-        salutation_id = self._shopware_salutation_id(service, raw)
+        if copy_only:
+            salutation = CustomerWebshopMappingService.translate_salutation_to_de(address.title)
+            if salutation in ("Frau", "Herr"):
+                response = service.request_post("/search/salutation", payload={
+                    "filter": [{"type": "equals", "field": "displayName", "value": salutation}], "limit": 1,
+                })
+                salutation_id = self._shopware_entity_id(response)
+            else:
+                salutation_id = _to_str(shopware_address.get("salutationId"))
+        else:
+            salutation_id = self._shopware_salutation_id(service, raw)
         payload = self._shopware_address_payload(
             address,
             country_id=country_id,
             salutation_id=salutation_id,
             existing=shopware_address,
         )
+
+        if copy_only:
+            payload["zipcode"] = address.postal_code
 
         if shopware_address:
             service.request_patch(f"/customer-address/{shopware_address_id}", payload=payload)
@@ -1992,12 +2032,20 @@ class CustomerSyncDirectionService(BaseService):
             service.request_post("/customer-address", payload=payload)
             created = True
 
+        if copy_only:
+            saved_customer = ids._shopware_customer_result(service.get_by_customer_number(erp_nr), number=erp_nr)
+            if saved_customer["id"] != shopware_customer_id:
+                raise ValueError("Das verknüpfte Shopkonto hat sich geändert. Bitte neu laden.")
+            saved = ids._verify_shopware_address(saved_customer, shopware_address_id)
+            if any(_to_str(saved.get(k)) != _to_str(v) for k, v in payload.items() if k not in ("id", "customerId")):
+                raise ValueError("Shopware hat die Adressdaten nicht vollständig bestätigt. Bitte neu laden.")
+
         default_updates: dict[str, str] = {}
         if address.is_invoice or not _to_str(raw.get("defaultBillingAddressId")):
             default_updates["defaultBillingAddressId"] = shopware_address_id
         if address.is_shipping or not _to_str(raw.get("defaultShippingAddressId")):
             default_updates["defaultShippingAddressId"] = shopware_address_id
-        if default_updates:
+        if default_updates and not copy_only:
             service.update_customer(shopware_customer_id, default_updates)
 
         with transaction.atomic():
