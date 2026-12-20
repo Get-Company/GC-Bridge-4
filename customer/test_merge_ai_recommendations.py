@@ -56,6 +56,30 @@ class AddressRecommendationTests(SimpleTestCase):
         first['fields'].update(firstName='Unbekannt',isDefault=False)
         self.assertEqual(AddressRecommendationService.proposals(self.snap),[])
 
+    def test_sole_named_contact_is_proposed_without_shopware_including_contact_zero(self):
+        from customer.test_merge_ai import snapshot
+        snap = snapshot()
+        snap['records'] = [r for r in snap['records'] if r['system'] != 'sw']
+        local = next(r['fields'] for r in snap['records'] if r['system'] == 'dj' and r['kind'] == 'address')
+        postal = next(r['fields'] for r in snap['records'] if r['system'] == 'mt' and r['kind'] == 'address')
+        contact = next(r for r in snap['records'] if r['kind'] == 'contact')
+        local.update(first_name='Nina ', last_name=' BEISPIEL', postal_code='12345', city='Ulm')
+        postal.update(zipCode='12345', city='Ulm')
+        contact['fields'].update(firstName='nina', lastName='Beispiel')
+        for ans in (None, 7):
+            local['erp_ans_nr'] = ans
+            original = copy.deepcopy(snap)
+            proposal, = AddressRecommendationService.proposals(snap)
+            change, = self.service.compile_plan(proposal, snap, mapping_only=True)
+            self.assertEqual(change['kind'], 'link_microtech_address')
+            self.assertEqual((change['after']['erp_ans_nr'], change['after']['erp_asp_nr']), (7, 0))
+            self.assertEqual(snap, original)
+        snap['records'].append(dict(contact, ref=contact['ref'] + '1'))
+        self.assertFalse(AddressRecommendationService.proposals(snap))
+        snap['records'].pop()
+        contact['fields']['firstName'] = 'Lina'
+        self.assertFalse(AddressRecommendationService.proposals(snap))
+
     def test_postal_mapping_alone_cannot_choose_a_contact(self):
         proposal = plan([
             operation('link_microtech_address', 'mt:address:12196:7', 'dj:address:3'),

@@ -81,6 +81,7 @@
     gap: .5rem;
     align-items: end;
   }
+  .microtech-number-field .contact-suggestion { grid-column: 1 / -1; }
   .microtech-number-field label { color: #53677c; font: 550 .75rem/1.35 system-ui, sans-serif; }
   .microtech-number-field input { display: block; min-height: 2.25rem; margin-top: .2rem; font-size: .9rem; color: #182c45; }
   .microtech-number-field button {

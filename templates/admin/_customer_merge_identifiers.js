@@ -55,14 +55,60 @@ function editableShopwareMapping(label, value, action, idKey, idValue, erpNr, st
       <span class="identifier-warning" role="alert">${esc(warning)}</span>
   </div></dd></div>`;
 }
+function normalizedContactText(value) {
+  return String(value ?? '').normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('de');
+}
+
+function singleContactSuggestion(nr, local, ansNr = local?.erp_ans_nr) {
+  const sources = searchData[nr];
+  const mt = sources?.microtech;
+  if (!local || local.erp_asp_nr != null || String(mt?.erp_nr) !== String(nr)) return null;
+  const hasNumber = ansNr != null && ansNr !== '';
+  const matches = (mt.addresses || []).filter(postal => {
+    if (hasNumber) return String(postal.ans_nr) === String(ansNr);
+    return ['street', 'postal_code', 'city'].every(key => normalizedContactText(local[key])
+      && normalizedContactText(local[key]) === normalizedContactText(postal[key]))
+      && (!local.country_code || !postal.country_code || normalizedContactText(local.country_code) === normalizedContactText(postal.country_code));
+  });
+  if (matches.length !== 1) return null;
+  const postal = matches[0];
+  if (!Array.isArray(postal.contacts) || postal.contacts.length !== 1) return null;
+  const person = postal.contacts[0];
+  if (![postal.ans_nr, person?.asp_nr].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  if (!['first_name', 'last_name'].every(key => normalizedContactText(local[key])
+    && normalizedContactText(local[key]) === normalizedContactText(person[key]))) return null;
+  const claimed = sources.django.addresses.some(other => other.id !== local.id
+    && other.erp_ans_nr === postal.ans_nr && other.erp_asp_nr === person.asp_nr);
+  return claimed ? null : {postal, person};
+}
+
+function editMicrotechNumbers(input) {
+  const field = input.closest('.microtech-number-field');
+  const [ans, asp] = field.querySelectorAll('input');
+  const note = field.querySelector('.contact-suggestion');
+  if (input === ans && (!asp.value || !note.hidden)) {
+    const nr = field.closest('[data-erp-nr]').dataset.erpNr;
+    const local = searchData[nr]?.django?.addresses?.find(a => String(a.id) === field.dataset.addressId);
+    const suggestion = ans.value ? singleContactSuggestion(nr, local, ans.value) : null;
+    asp.value = suggestion?.person.asp_nr ?? '';
+    note.hidden = !suggestion;
+    markPendingMapping(asp);
+  } else {
+    note.hidden = true;
+  }
+  markPendingMapping(input);
+}
+
 function editableMicrotechMapping(address) {
+  const suggestion = address.contactSuggestion;
   return `<div class="merge-identifier"><dt>microtech</dt><dd><div class="microtech-number-field"
-      data-address-id="${esc(address.id)}" oninput="markPendingMapping(event.target)"
+      data-address-id="${esc(address.id)}" oninput="editMicrotechNumbers(event.target)"
       onkeydown="if(event.key==='Enter'){event.preventDefault();this.querySelector('button').click()}">
       <div class="microtech-pair-title">Microtech-Zuordnung</div>
-      <label>AnsNr<input type="number" min="0" value="${esc(address.microtechAddressNumber)}" aria-label="microtech AnsNr" autocomplete="off"></label>
-      <label>AnspNr<input type="number" min="0" value="${esc(address.microtechContactNumber)}" aria-label="microtech AnspNr" autocomplete="off"></label>
+      <label>AnsNr<input type="number" min="0" value="${esc(suggestion?.postal.ans_nr ?? address.microtechAddressNumber)}" aria-label="microtech AnsNr" autocomplete="off"></label>
+      <label>AnspNr<input type="number" min="0" value="${esc(suggestion?.person.asp_nr ?? address.microtechContactNumber)}" aria-label="microtech AnspNr" autocomplete="off"></label>
       <button type="button" onclick="updateMicrotechAddressMapping(this)">Zuordnung prüfen</button>
+      <small class="contact-suggestion"${suggestion ? '' : ' hidden'}>Vorschlag · Name stimmt überein</small>
   </div></dd></div>`;
 }
 function shopwareCustomerMapping(nr, raw, status = '') {

@@ -171,20 +171,21 @@ function microtechContactMapping(nr, address, contact) {
   const aspNr = contact?.microtechContactNumber ?? '';
   const matches = localAddresses.filter(local => String(local.erp_ans_nr ?? local.microtechAddressNumber) === String(ansNr)
     && String(local.erp_asp_nr ?? local.microtechContactNumber ?? '') === String(aspNr));
-  const selected = matches.length === 1 ? matches[0] : null;
+  const proposal = contact && !matches.length ? address.suggestedLocal : null;
+  const selected = matches.length === 1 ? matches[0] : proposal;
   const labels = localAddresses.map(localAddressLabel);
   const counts = new Map();
   for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
   const options = localAddresses.map((local, i) => {
     const detail = counts.get(labels[i]) > 1
       ? ` · AnsNr ${local.erp_ans_nr ?? '—'}, AnspNr ${local.erp_asp_nr ?? '—'} · ID ${local.id}` : '';
-    return `<option value="${esc(local.id)}"${selected?.id === local.id ? ' selected' : ''}>${esc(labels[i] + detail)}</option>`;
+    return `<option value="${esc(local.id)}"${selected?.id === local.id ? ' selected' : ''}>${esc((proposal === local ? 'Vorschlag · ' : '') + labels[i] + detail)}</option>`;
   }).join('');
   if (!options) return '<div class="mt-2 text-[10px] text-gray-400">Keine bestehende GC-Bridge-Adresse verfügbar.</div>';
   return `<select class="merge-contact-map" aria-label="Bestehende GC-Bridge-Adresse zuordnen"
       data-ans-nr="${esc(ansNr)}" data-asp-nr="${esc(aspNr)}" onchange="assignMicrotechMapping(this)">
       <option value="">Bestehende GC-Bridge-Adresse zuordnen …</option>${options}
-  </select>`;
+  </select>${proposal ? '<button type="button" class="contact-pick" onclick="assignMicrotechMapping(this.previousElementSibling)">Zuordnung prüfen</button>' : ''}`;
 }
 
 function isContactPreview() {
@@ -382,6 +383,18 @@ function addressComparisonGroups(nr, sourceData = searchData) {
   const django = sources.django.addresses || [];
   const shopware = sources.shopware.addresses || [];
   const microtech = sources.microtech.addresses || [];
+  const suggestedByPostal = new Map();
+  if (sourceData === searchData && !isContactPreview()) {
+    const locals = new Map((sourceData[nr]?.django?.addresses || []).map(a => [a.id, a]));
+    for (const address of django) {
+      const local = locals.get(address.id);
+      const suggestion = singleContactSuggestion(nr, local);
+      if (!suggestion) continue;
+      address.contactSuggestion = suggestion;
+      const ans = suggestion.postal.ans_nr;
+      suggestedByPostal.set(ans, suggestedByPostal.has(ans) ? null : local);
+    }
+  }
   const usedDjango = new Set();
   const usedShopware = new Set();
   const groups = [];
@@ -450,6 +463,7 @@ function addressComparisonGroups(nr, sourceData = searchData) {
       if (duplicateName) [...local, ...sw].forEach(item => { item.contactSuffix = `(AnspNr ${aspNr})`; });
       const remote = {
         ...address, contacts: contact ? [contact] : [], contactCount: address.contacts.length,
+        suggestedLocal: contact ? suggestedByPostal.get(ansNr) : null,
         contactTarget: targets.length === 1 ? targets[0] : null, defaultConflict: Boolean(issue),
         contactName: [contact?.title, contact?.name].filter(Boolean).join(' '),
         contactSuffix: duplicateName ? `(AnspNr ${aspNr})` : '',
@@ -624,7 +638,7 @@ function renderContactGroups(nr, groups) {
   for (const group of groups) {
     const [remote] = group.microtech;
     const secondary = !group.shopware.length && !group.django.length && remote?.contacts.length
-      && !remote.contactWarning && !remote.contacts[0].isDefault && !remote.contacts[0].proposedDefault;
+      && !remote.suggestedLocal && !remote.contactWarning && !remote.contacts[0].isDefault && !remote.contacts[0].proposedDefault;
     (secondary ? extra : main).push(group);
   }
   if (!main.length || !extra.length || isContactPreview()) return groups.map(render).join('');

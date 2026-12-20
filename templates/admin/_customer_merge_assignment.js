@@ -187,9 +187,9 @@ function currentRoleAddresses(local, addresses) {
   return result;
 }
 
-function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal]) {
+function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal], suggestedPerson = null) {
   const contacts = postal.contacts || [];
-  const wanted = contacts.find(p => String(p.asp_nr) === String(aspNr));
+  const wanted = contacts.find(p => String(p.asp_nr) === String(aspNr)) || suggestedPerson;
   const relevant = !role && (local.is_shipping || local.is_invoice)
     ? addresses.filter(a => local.is_shipping && a.is_shipping || local.is_invoice && a.is_invoice) : [postal];
   const current = relevant.flatMap(a => (a.contacts || []).filter(p=>p.is_default === true));
@@ -208,7 +208,7 @@ function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal]
       person, owner, name:person ? assignmentName(person).join(' ').trim() || 'Ohne Namen' : 'Anschrift ohne Ansprechpartner',
       detail:'AnsNr ' + owner.ans_nr + (person ? ' · AnspNr ' + person.asp_nr : '') + '\n' + address,
       tag:current.includes(person) ? single ? 'microtech-Std. · Empfohlen' :
-        person === wanted ? 'Std. · Deine Auswahl' : 'microtech-Std.' : person && person === wanted ? 'Deine Auswahl' : '',
+        person === wanted ? 'Std. · Deine Auswahl' : 'microtech-Std.' : person && person === suggestedPerson ? (current.length ? 'Passender Name' : 'Passender Name · Empfohlen') : person && person === wanted ? 'Deine Auswahl' : '',
     };
   });
   return {
@@ -251,7 +251,10 @@ async function confirmMicrotechMapping(control, addressId, ansNr, aspNr, role = 
     renderRowCells(nr);
     return;
   }
-  const choice = await reviewAssignment(microtechReviewOptions(target,local,aspNr,role,mt.addresses));
+  const suggestion = singleContactSuggestion(nr, local, ansNr);
+  const suggestedPerson = suggestion && (aspNr === '' || String(suggestion.person.asp_nr) === String(aspNr))
+    ? suggestion.person : null;
+  const choice = await reviewAssignment(microtechReviewOptions(target, local, aspNr, role, mt.addresses, suggestedPerson));
   if (!choice) return renderRowCells(nr);
   const {person,owner:postal} = choice;
   const confirmation = {

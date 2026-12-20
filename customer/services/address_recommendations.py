@@ -32,6 +32,45 @@ def matching_person(local, contact):
                for a, b in [('first_name', 'firstName'), ('last_name', 'lastName')])
 
 
+def single_contact_links(records, projected):
+    """Fill a missing person even when the Bridge address has no shop counterpart."""
+    local_addresses = [r for r in records if r['system'] == 'dj' and r['kind'] == 'address']
+    postal_addresses = [r for r in records if r['system'] == 'mt' and r['kind'] == 'address']
+    candidates_by_contact = {}
+    for local in local_addresses:
+        fields = projected[local['ref']]
+        if fields.get('erp_asp_nr') is not None:
+            continue
+        ans = fields.get('erp_ans_nr')
+        candidates = [r for r in postal_addresses if r['number'] == local['number']]
+        if ans is not None:
+            candidates = [r for r in candidates if r['fields'].get('addressSubNumber') == ans]
+        else:
+            candidates = [r for r in candidates if all(
+                clean(fields.get(a)) and clean(fields[a]) == clean(r['fields'].get(b))
+                for a, b in [('street', 'street'), ('postal_code', 'zipCode'), ('city', 'city')]
+            ) and (not fields.get('country_code') or not r['fields'].get('country')
+                   or clean(fields['country_code']) == clean(r['fields']['country']))]
+        if len(candidates) != 1:
+            continue
+        postal = candidates[0]
+        contacts = [r for r in records if r['kind'] == 'contact' and r['parent'] == postal['ref']]
+        if len(contacts) != 1 or not matching_person(fields, contacts[0]['fields']):
+            continue
+        ans = postal['fields'].get('addressSubNumber')
+        asp = contacts[0]['fields'].get('contactNumber')
+        if any(type(n) is not int or n < 0 for n in (ans, asp)):
+            continue
+        if any(r['parent'] == local['parent'] and r['ref'] != local['ref']
+               and projected[r['ref']].get('erp_ans_nr') == ans and projected[r['ref']].get('erp_asp_nr') == asp
+               for r in local_addresses):
+            continue
+        candidates_by_contact.setdefault(contacts[0]['ref'], []).append((contacts[0], local))
+    for candidates in candidates_by_contact.values():
+        if len(candidates) == 1:
+            yield candidates[0]
+
+
 class AddressRecommendationService(BaseService):
     """Suggest only unambiguous existing matches, without reading or writing I/O."""
 
@@ -124,8 +163,13 @@ class AddressRecommendationService(BaseService):
                         reason = ('Standard-Ansprechpartner in Büro+ auf ' + contact_label(selected[0]) + ' setzen.'
                                   if change_contact else 'Rechnungs-/Lieferauswahl aus Shopware nach GC-Bridge und Microtech übernehmen.')
                         add(role, address, local, reason)
+        for contact, address in single_contact_links(records, projected):
+            add('link_microtech_address', contact, address,
+                f"Einziger Ansprechpartner mit gleichem Namen: {contact_label(contact['fields'])}.")
         if not operations or len(operations) > 24:
             return []
         # A role change validates both Shopware defaults, so link both first.
         operations.sort(key=lambda operation: operation['kind'].startswith('set_'))
-        return [dict(title='Shopware-Zuordnungen übernehmen', reason='', certainty='clear', questions=[], evidence=evidence, operations=operations)]
+        title = ('Ansprechpartner zuordnen' if all(op['kind'] == 'link_microtech_address' for op in operations)
+                 else 'Shopware-Zuordnungen übernehmen')
+        return [dict(title=title, reason='', certainty='clear', questions=[], evidence=evidence, operations=operations)]

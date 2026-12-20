@@ -2187,6 +2187,68 @@ chosen.is_default = true;
 assert.equal(microtechReviewOptions(postal, {}, '1', '').selected, -1);
 ''')
 
+    def test_sole_matching_contact_prefills_both_cards_and_reviews_before_writing(self):
+        self.run_js(r'''
+const nr = '12754';
+const place = {street:'Feldweg 3',postal_code:'74076',city:'Heilbronn'};
+const local = {...place, id:8, first_name:'  ANN   MARIE ', last_name:'Müller', erp_ans_nr:null, erp_asp_nr:null};
+const person = {first_name:'Ann Marie',last_name:'Mu\u0308ller',asp_nr:0,is_default:false};
+const postal = {...place,ans_nr:0,contacts:[person]};
+const data = searchData[nr] = {django:{addresses:[local]},microtech:{erp_nr:nr,addresses:[postal]}};
+const original = JSON.stringify(data);
+const groups = addressComparisonGroups(nr);
+const bridge = groups.flatMap(group => group.django)[0];
+assert.match(editableMicrotechMapping(bridge), /value="0" aria-label="microtech AnspNr"/);
+assert.match(editableMicrotechMapping(bridge), /class="contact-suggestion">Vorschlag/);
+const remote = groups.flatMap(group => group.microtech).find(a => a.suggestedLocal);
+const dropdown = microtechContactMapping(nr,remote,remote.contacts[0]);
+assert.match(dropdown, /value="8" selected>Vorschlag/);
+assert.match(dropdown, /Zuordnung prüfen/);
+const button = {closest:()=>({dataset:{erpNr:nr}})};
+let reviewed;
+reviewAssignment = async options => {reviewed = options; return null;};
+renderRowCells = () => {};
+await confirmMicrotechMapping(button,8,0,'');
+assert.equal(reviewed.choices[reviewed.selected].person,person);
+assert.match(reviewed.choices[reviewed.selected].tag,/Empfohlen/);
+assert.equal(JSON.stringify(data),original);
+assert.equal(networkCalls.length,0);
+reviewAssignment = async options => options.choices[options.selected];
+setNextResponse(async () => ({ok:true,json:async()=>({})}));
+await confirmMicrotechMapping(button,8,0,'');
+assert.equal(networkCalls.length,1);
+assert.equal(networkCalls[0].body.asp_nr,0);
+assert.equal(networkCalls[0].body.confirmation.previous.ans_nr,null);
+assert.equal(networkCalls[0].body.confirmation.previous.asp_nr,null);
+''')
+
+    def test_sole_contact_suggestion_requires_unambiguous_name_and_postal_record(self):
+        self.run_js(r'''
+const nr='12';
+const local={id:4,first_name:'Mia',last_name:'Neumann',erp_ans_nr:0,erp_asp_nr:null};
+const person={first_name:'Mia',last_name:'Neumann',asp_nr:1};
+const postal={ans_nr:0,contacts:[person]};
+const data=searchData[nr]={django:{addresses:[local]},microtech:{erp_nr:nr,addresses:[postal]}};
+const candidate=()=>singleContactSuggestion(nr,local);
+assert.equal(candidate().person,person);
+postal.contacts.push({...person,asp_nr:2});
+assert.equal(candidate(),null);
+postal.contacts.pop();
+for(const key of ['first_name','last_name']){
+  const old=local[key];local[key]='';assert.equal(candidate(),null);
+  local[key]='Andere';assert.equal(candidate(),null);local[key]=old;
+}
+local.erp_asp_nr=0;assert.equal(candidate(),null);local.erp_asp_nr=null;
+data.django.addresses.push({...local,id:9,erp_asp_nr:1});assert.equal(candidate(),null);
+data.django.addresses.pop();
+data.microtech.erp_nr='13';assert.equal(candidate(),null);data.microtech.erp_nr=nr;
+data.microtech.addresses.push({...postal});assert.equal(candidate(),null);
+data.microtech.addresses.pop();
+local.erp_ans_nr=4;assert.equal(candidate(),null);
+local.erp_ans_nr=null;assert.equal(candidate(),null);
+assert.equal(networkCalls.length,0);
+''')
+
     def test_change_of_ans_nr_suggests_actual_shipping_contact_and_keeps_billing_separate(self):
         self.run_js(r'''
 const old = {ans_nr:0, is_shipping:true, contacts:[{asp_nr:2, first_name:'Eva', is_default:true}]};
