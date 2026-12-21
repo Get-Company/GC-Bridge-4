@@ -576,6 +576,12 @@ def customer_update_ids_api(request):
             result = update(target, value)
             if is_address and value:
                 result["order_address_backfill"] = _backfill_orders_after_mapping(target)
+        elif action == "set_microtech_standard_contact":
+            if not request.user.has_perm("customer.change_address"):
+                raise PermissionDenied
+            result = service.set_microtech_standard_contact(body.get("confirmation"))
+            logger.info("Standardkontakt geändert: user={} customer={} ans={} asp={} previous={}",
+                        request.user.pk, result["erp_nr"], result["ans_nr"], result["asp_nr"], result["previous_defaults"])
         elif action == "update_microtech_address_mapping":
             result = _confirmed_contact_change(request, body)
         else:
@@ -650,11 +656,19 @@ def customer_delete_addresses_api(request):
 
         from customer.models import Address
 
-        addresses = Address.objects.filter(customer__erp_nr=erp_nr, id__in=set(address_ids))
-        count = addresses.count()
-        if count != len(set(address_ids)):
-            return JsonResponse({"error": "Adressen gehören nicht zum Kunden oder sind nicht mehr vorhanden. Bitte neu laden."}, status=400)
-        addresses.delete()
+        # Lock the selected rows until deletion so a concurrent role change
+        # cannot turn a checked secondary address into a default in between.
+        with transaction.atomic():
+            addresses = Address.objects.filter(customer__erp_nr=erp_nr, id__in=set(address_ids))
+            roles = list(addresses.select_for_update().values_list("is_shipping", "is_invoice"))
+            count = len(roles)
+            if count != len(set(address_ids)):
+                return JsonResponse({"error": "Adressen gehören nicht zum Kunden oder sind nicht mehr vorhanden. Bitte neu laden."}, status=400)
+            if any(shipping or billing for shipping, billing in roles):
+                return JsonResponse({
+                    "error": "Standardliefer- und Standardrechnungsadressen sind geschützt. Es wurde keine Adresse gelöscht.",
+                }, status=400)
+            addresses.delete()
         logger.info("Deleted {} GC-Bridge addresses for AdrNr={}", count, erp_nr)
         return JsonResponse({"success": True, "deleted": count})
     except (ValueError, TypeError) as exc:
@@ -852,7 +866,7 @@ def customer_adopt_django_address_api(request):
 
 
 def customer_set_address_default_api(request):
-    """Set one fully mapped address as billing or shipping in all systems."""
+    """Adopt agreed defaults locally or explicitly synchronize one role."""
     if request.method != "POST":
         return JsonResponse({"error": "POST erforderlich."}, status=405)
     try:
@@ -860,6 +874,19 @@ def customer_set_address_default_api(request):
         if not isinstance(body, dict):
             raise ValueError("Ein JSON-Objekt ist erforderlich.")
         role = body.get("role")
+        if role == "bridge":
+            if not request.user.has_perm("customer.change_address"):
+                raise PermissionDenied
+            address_id = body.get("django_address_id")
+            confirmation = body.get("confirmation")
+            if type(address_id) is not int or address_id < 1:
+                raise ValueError("Adresse fehlt.")
+            if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True:
+                raise ValueError("Bitte die Übernahme bestätigen.")
+            result = CustomerSyncDirectionService().adopt_bridge_defaults(
+                address_id=address_id, confirmation=confirmation, user_id=request.user.pk,
+            )
+            return JsonResponse({"success": True, **result})
         if role not in ("billing", "shipping"):
             raise ValueError("Ungültige Adressrolle.")
         result = _confirmed_contact_change(request, body, role=role)

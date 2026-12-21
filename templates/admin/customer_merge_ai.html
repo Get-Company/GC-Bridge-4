@@ -53,18 +53,6 @@
     color: #64748b;
   }
   .comparison-system-header { border-left: 1px solid #e2e8f0; }
-  .comparison-section {
-    grid-column: 1 / -1;
-    display: flex;
-    align-items: baseline;
-    gap: .5rem;
-    padding: .55rem 1rem;
-    background: #eff6ff;
-    border-bottom: 1px solid #bfdbfe;
-    color: #1e40af;
-  }
-  .comparison-section strong { font-size: .7rem; letter-spacing: .07em; text-transform: uppercase; }
-  .comparison-section span { font-size: .7rem; color: #3b82f6; }
   .comparison-label,
   .comparison-cell {
     padding: .75rem 1rem;
@@ -147,8 +135,6 @@
   .dark .comparison-label { background: #1e293b; border-color: #334155; }
   .dark .comparison-system-header,
   .dark .comparison-cell { border-color: #334155; }
-  .dark .comparison-section { background: #1e3a5f66; border-color: #1d4ed8; color: #bfdbfe; }
-  .dark .comparison-section span { color: #93c5fd; }
   .dark .comparison-label, .dark .comparison-matrix-corner { color: #94a3b8; }
   .dark .comparison-value { color: #e2e8f0; }
   .dark .comparison-address-cell { background: #111827; }
@@ -196,7 +182,6 @@
   .merge-identifier input { width: 100%; min-width: 0; padding: .35rem .5rem; border: 1px solid #cbd5e1; border-radius: .35rem; background: #fff; }
   .merge-identifier button { flex-shrink: 0; font-size: .7rem; font-weight: 500; color: #2563eb; }
   .merge-address-identifiers { margin: .75rem 0 1rem; padding: .5rem .75rem; background: transparent; }
-  .merge-contact-map { display: block; width: 100%; margin-top: .5rem; padding: .35rem .45rem; border: 1px solid #cbd5e1; border-radius: .35rem; background: #fff; font-size: .75rem; }
   .merge-dialog { --merge-bg: #fff; --merge-muted: #f8fafc; --merge-line: #e2e8f0; --merge-text: #1e293b; --merge-subtle: #64748b; color: var(--merge-text); background: var(--merge-bg); width: min(1120px, calc(100vw - 3rem)); max-width: none; max-height: calc(100dvh - 3rem); margin: auto; padding: 0; border: 1px solid var(--merge-line); border-radius: 1rem; box-shadow: 0 24px 80px #0f172a33; }
   .merge-dialog::backdrop { background: #0f172a80; backdrop-filter: blur(3px); }
   .merge-dialog[open] { display: flex; flex-direction: column; }
@@ -254,7 +239,6 @@
   .dark .merge-identifier input { background: #0f172a; border-color: #475569; }
   .dark .shopware-id-field textarea,
   .dark .shopware-id-value { background: #0f172a; border-color: #475569; color: #e2e8f0; }
-  .dark .merge-contact-map { background: #0f172a; border-color: #475569; color: #e2e8f0; }
   .dark .merge-dialog { --merge-bg: #111827; --merge-muted: #1e293b; --merge-line: #334155; --merge-text: #e2e8f0; --merge-subtle: #94a3b8; }
   .dark .merge-launcher, .dark .merge-launcher h2, .dark .merge-selection-grid select, .dark .merge-preview-button { border-color: #334155; }
   .dark .merge-launcher h2, .dark .merge-selection-grid select { background: #1e293b; color: #e2e8f0; }
@@ -408,6 +392,7 @@
     </section>
     <section id="customer-ai-manual" class="space-y-4">
     <div id="sw-merge-section"></div>
+    <div id="address-transfer-status" role="status" class="text-sm"></div>
     <div id="results-rows"></div>
     <div id="merge-section"></div>
     </section>
@@ -988,7 +973,7 @@ function renderComparisonRow(nr) {
   html += `<div class="comparison-matrix">
     <div class="comparison-matrix-corner">Merkmal</div>
     ${SYSTEMS.map(system => comparisonSystemHeader(nr, system)).join('')}
-    ${comparisonSection('Stammdaten')}
+    ${comparisonSection('Konto')}
     ${comparisonRow('Kennungen', SYSTEMS.map(system => {
       const raw = searchData[nr]?.[system.key];
       const customer = data[system.key];
@@ -1012,7 +997,7 @@ function renderComparisonRow(nr) {
       return customer ? comparisonValue(customer.extra.join(' · ')) : comparisonUnavailable(nr, system.key);
     }))}
     ${comparisonSection('Adressen', `SW6 ${addressCounts[0]} · GC-Bridge ${addressCounts[1]} · Microtech ${addressCounts[2]}`)}
-    ${customerAIDraft ? '' : comparisonRow('Auswahl', SYSTEMS.map(system => comparisonAddressActions(nr, system.key, data[system.key]?.addresses || [])), {cellClass: 'comparison-address-actions'})}
+    ${addressDeletionRow(nr, addressGroups)}
   `;
 
   if (visibleAddressGroups.length) {
@@ -1252,59 +1237,6 @@ async function refetchRow(oldNr, newNr, {reloadShopware = false} = {}) {
   );
 }
 
-async function adoptShopwareAddress(erpNr, shopwareCustomerId, shopwareAddressId, button) {
-  if (!shopwareCustomerId) {
-    alert('Die Shopware-Kunden-ID fehlt. Bitte die Suche erneut ausführen.');
-    return;
-  }
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const response = await fetch('/admin/customer-merge/api/adopt-shopware-address/', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF},
-      body: JSON.stringify({
-        shopware_customer_id: shopwareCustomerId,
-        shopware_address_id: shopwareAddressId,
-      }),
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || 'Die Adresse konnte nicht übernommen werden.');
-    await refetchRow(erpNr, erpNr);
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function adoptDjangoAddress(erpNr, djangoAddressId, button) {
-  if (!searchData[erpNr]?.shopware?.id) {
-    alert('Der Kunde muss zuerst in Shopware vorhanden sein.');
-    return;
-  }
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const response = await fetch('/admin/customer-merge/api/adopt-django-address/', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'X-CSRFToken': CSRF},
-      body: JSON.stringify({erp_nr: erpNr, django_address_id: djangoAddressId}),
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || 'Die Adresse konnte nicht übernommen werden.');
-    await refetchRow(erpNr, erpNr, {reloadShopware: true});
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
 async function deleteDjangoCustomer(erpNr, button) {
   if (!confirm(`GC-Bridge-Kunde ${erpNr} einschließlich seiner lokalen Adressen löschen?`)) return;
   const idleLabel = button.innerHTML;
@@ -1335,7 +1267,7 @@ function renderRowCells(nr) {
 /* ── Address checkboxes & delete ──────────────────────── */
 function toggleAddr(checkbox, erpNr, sysKey) {
   const selected = addressSelection(erpNr, sysKey);
-  if (checkbox.checked) selected.add(checkbox.value);
+  if (checkbox.checked && availableAddressIds(erpNr, sysKey).includes(checkbox.value)) selected.add(checkbox.value);
   else selected.delete(checkbox.value);
   renderRowCells(erpNr);
 }
@@ -1350,16 +1282,12 @@ async function deleteSelectedAddresses(erpNr, groupId, sysKey = 'django') {
   const selected = addressSelection(erpNr, sysKey);
   const available = new Set(availableAddressIds(erpNr, sysKey));
   const ids = [...selected].filter(id => available.has(id));
+  if (ids.length !== selected.size) {
+    renderRowCells(erpNr);
+    return alert('Die Auswahl enthält eine Standardadresse oder eine nicht mehr verfügbare Adresse. Bitte erneut prüfen.');
+  }
   if (!ids.length) { alert('Keine Adressen ausgewählt.'); return; }
   const isShopware = sysKey === 'shopware';
-  const selectedDefaults = (comparisonData(erpNr, sysKey)?.addresses || [])
-    .filter(address => address.isShipping || address.isBilling)
-    .map(address => addressChoiceId(sysKey, address))
-    .filter(id => selected.has(id));
-  if (selectedDefaults.length) {
-    alert(`Standardadresse ${selectedDefaults.join(', ')} ist markiert. Bitte abwählen oder zuerst eine andere Standardadresse setzen.`);
-    return;
-  }
   const shopwareCustomerId = isShopware ? searchData[erpNr]?.shopware?.id : '';
   if (isShopware && !shopwareCustomerId) {
     alert('Die Shopware-Kunden-ID fehlt. Bitte die Suche erneut ausführen.');

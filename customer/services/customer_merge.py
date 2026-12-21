@@ -613,6 +613,23 @@ class CustomerMergeSearchService(BaseService):
         return customers
 
     @staticmethod
+    def _microtech_postal_roles(customer: dict, address: dict) -> tuple[dict[str, bool], list[str]]:
+        """Use the same address roles for display and edits, including AnsNr 0."""
+        roles = {}
+        conflicts = []
+        for role, flag, field, label in (
+            ("is_shipping", "isDefaultShipping", "defaultShippingAddressNumber", "Lieferanschrift"),
+            ("is_invoice", "isDefaultBilling", "defaultBillingAddressNumber", "Rechnungsanschrift"),
+        ):
+            number = _to_str(customer.get(field))
+            roles[role] = (
+                number == _to_str(address.get("addressSubNumber")) if number else bool(address.get(flag))
+            )
+            if number and flag in address and roles[role] != bool(address[flag]):
+                conflicts.append(label)
+        return roles, conflicts
+
+    @staticmethod
     def _microtech_customer_from_result(result: dict[str, Any]) -> dict[str, Any] | None:
         customer = CustomerMergeSearchService._find_microtech_customer(result)
         if not isinstance(customer, dict):
@@ -625,18 +642,7 @@ class CustomerMergeSearchService(BaseService):
             contacts = [contact for contact in address.get("contacts") or [] if isinstance(contact, dict)]
             defaults = [item for item in contacts if item.get("isDefault") is True]
             contact = defaults[0] if len(defaults) == 1 else contacts[0] if len(contacts) == 1 else {}
-            roles = {}
-            conflicts = []
-            for role, flag, field, label in (
-                ("is_shipping", "isDefaultShipping", "defaultShippingAddressNumber", "Lieferanschrift"),
-                ("is_invoice", "isDefaultBilling", "defaultBillingAddressNumber", "Rechnungsanschrift"),
-            ):
-                number = _to_str(customer.get(field))
-                roles[role] = (
-                    number == _to_str(address.get("addressSubNumber")) if number else bool(address.get(flag))
-                )
-                if number and flag in address and roles[role] != bool(address[flag]):
-                    conflicts.append(label)
+            roles, conflicts = CustomerMergeSearchService._microtech_postal_roles(customer, address)
             addresses.append(
                 {
                     "ans_id": address.get("addressNumber"),
@@ -1429,6 +1435,55 @@ class CustomerIdUpdateService(BaseService):
         logger.info("Shopware address mapping changed: {} -> {} (address {})", old_api_id, new_api_id, address.pk)
         return {"old_api_id": old_api_id, "new_api_id": new_api_id}
 
+    def set_microtech_standard_contact(self, confirmation: dict) -> dict:
+        """Change only the default contact of the reviewed Microtech postal address."""
+        from customer.services.customer_upsert_microtech import (
+            CustomerUpsertMicrotechService as Upsert, _inventory_number,
+        )
+        from microtech.services import microtech_connection
+
+        if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True:
+            raise ValueError("Bitte den Standardansprechpartner bestätigen.")
+        nr, ans, asp = (confirmation.get(k) for k in ("erp_nr", "ans_nr", "asp_nr"))
+        if not isinstance(nr, str) or not nr.isascii() or not nr.isdecimal() or len(nr) > 20:
+            raise ValueError("Ungültige Kundennummer.")
+        if any(type(n) is not int or n < 0 for n in (ans, asp)):
+            raise ValueError("Ungültige Anschrift oder Ansprechperson.")
+        with microtech_connection() as client:
+            remote = Upsert._customer_from_result(client.request_customer(nr))
+            if ans not in Upsert._validate_customer_inventory(remote, int(nr)):
+                raise ValueError("Microtech-Anschrift nicht gefunden. Bitte erneut suchen.")
+            postal = next(a for a in remote["addresses"] if _inventory_number(a["addressSubNumber"]) == ans)
+            flags = Upsert._contact_flags(postal.get("contacts"), int(nr), ans)
+            if asp not in flags:
+                raise ValueError("Ansprechpartner gehört nicht mehr zu dieser Anschrift.")
+            person = next(p for p in postal["contacts"] if _inventory_number(p["contactNumber"]) == asp)
+            previous = sorted(number for number, active in flags.items() if active)
+            if (
+                previous != confirmation.get("defaults")
+                or [_to_str(postal.get(k)) for k in ("street", "zipCode", "city")] != confirmation.get("postal")
+                or [_to_str(person.get(k)) for k in ("firstName", "lastName")] != confirmation.get("person")
+            ):
+                raise ValueError("Anschrift, Kontakt oder Standard hat sich geändert. Bitte erneut prüfen.")
+            clear = confirmation.get("clear") is True
+            if clear:
+                roles, conflicts = CustomerMergeSearchService._microtech_postal_roles(remote, postal)
+                if previous != [asp] or any(roles.values()) or conflicts:
+                    raise ValueError("Nur ein optionaler Standardansprechpartner kann abgewählt werden.")
+                client.update_contact_person(int(nr), ans, asp, {"isDefault": False})
+                verified = Upsert._customer_from_result(client.request_customer(nr))
+                if ans not in Upsert._validate_customer_inventory(verified, int(nr)):
+                    raise ValueError("Microtech-Anschrift nach der Änderung nicht gefunden.")
+                updated = next(a for a in verified["addresses"] if _inventory_number(a["addressSubNumber"]) == ans)
+                after = Upsert._contact_flags(updated.get("contacts"), int(nr), ans)
+                if after != {**flags, asp: False}:
+                    raise ValueError("Microtech hat die Abwahl des Standardkontakts nicht bestätigt.")
+            else:
+                Upsert.set_contact_defaults(
+                    client=client, erp_nr=nr, selected_contacts={ans: asp}, snapshot=remote, force=False,
+                )
+        return {"erp_nr": nr, "ans_nr": ans, "asp_nr": None if clear else asp, "previous_defaults": previous}
+
     @transaction.atomic
     def confirm_microtech_assignment(
         self, *, address_id: int, ans_nr: int, asp_nr: int | None, confirmation: dict,
@@ -1465,7 +1520,12 @@ class CustomerIdUpdateService(BaseService):
             if postal is None:
                 raise ValueError("Die microtech-Anschrift fehlt. Bitte erneut prüfen.")
             flags = Upsert._contact_flags(postal.get("contacts"), int(erp_nr), ans_nr)
-            if (flags and asp_nr is None) or (asp_nr is not None and asp_nr not in flags):
+            roles, _ = CustomerMergeSearchService._microtech_postal_roles(remote, postal)
+            standard_postal = any(roles.values())
+            if "standard_postal" in confirmation and confirmation["standard_postal"] is not standard_postal:
+                raise ValueError("Die Standardanschrift hat sich geändert. Bitte erneut prüfen.")
+            required = bool(role or address.is_shipping or address.is_invoice or standard_postal)
+            if (required and flags and asp_nr is None) or (asp_nr is not None and asp_nr not in flags):
                 raise ValueError("Bitte einen Ansprechpartner dieser Anschrift wählen.")
             contact = next((p for p in postal["contacts"] if int(p["contactNumber"]) == asp_nr), None)
             defaults = sorted(nr for nr, active in flags.items() if active)
@@ -1490,7 +1550,7 @@ class CustomerIdUpdateService(BaseService):
                     billing_ans_nr=move["is_invoice"],
                     selected_contacts={ans_nr: asp_nr} if contact else {}, force=True,
                 )
-            elif not role and contact:
+            elif not role and contact and (required or confirmation.get("set_standard_contact") is True):
                 Upsert.set_contact_defaults(
                     client=client, erp_nr=erp_nr, selected_contacts={ans_nr: asp_nr},
                     snapshot=remote, force=defaults != [asp_nr],
@@ -2075,6 +2135,86 @@ class CustomerSyncDirectionService(BaseService):
             "created": created,
         }
 
+    def adopt_bridge_defaults(self, *, address_id: int, confirmation: dict, user_id: int) -> dict:
+        """Copy verified default flags only. Never write to Shopware or Microtech."""
+        from django.contrib.admin.models import CHANGE, LogEntry
+        from customer.services.customer_upsert_microtech import (
+            CustomerUpsertMicrotechService as Upsert, _inventory_number,
+        )
+        from microtech.services import microtech_connection
+        from shopware.services import CustomerService
+
+        roles = confirmation.get("roles")
+        fields = {"shipping": ("is_shipping", "Shipping"), "billing": ("is_invoice", "Billing")}
+        if roles not in (["shipping"], ["billing"]):
+            raise ValueError("Bitte die zu übernehmenden Adressrollen prüfen.")
+        ids = CustomerIdUpdateService
+        erp_nr = confirmation.get("erp_nr")
+        if not isinstance(erp_nr, str) or not erp_nr.isascii() or not erp_nr.isdigit():
+            raise ValueError("Ungültige Kundennummer.")
+        customer_id = ids._shopware_uuid(confirmation.get("customer_id"), "Kunden-ID")
+        sw_id = ids._shopware_uuid(confirmation.get("address_id"), "Adress-ID")
+        ans = _inventory_number(confirmation.get("ans_nr"))
+        asp = _inventory_number(confirmation.get("asp_nr"))
+        stale = "Die Zuordnung hat sich geändert. Bitte erneut suchen."
+        if ans is None or not Address.objects.filter(pk=address_id, customer__erp_nr=erp_nr).exists():
+            raise ValueError(stale)
+
+        # No row locks during the two remote reads.
+        shop = ids._shopware_customer_result(
+            CustomerService().get_by_customer_number(erp_nr), customer_id=customer_id, number=erp_nr,
+        )
+        ids._verify_shopware_address(shop, sw_id)
+        with microtech_connection() as client:
+            remote = Upsert._customer_from_result(client.request_customer(erp_nr))
+        if ans not in Upsert._validate_customer_inventory(remote, int(erp_nr)):
+            raise ValueError(stale)
+        postal = next(a for a in remote["addresses"] if _inventory_number(a["addressSubNumber"]) == ans)
+        flags = Upsert._contact_flags(postal.get("contacts"), int(erp_nr), ans)
+        if (flags and [n for n, active in flags.items() if active] != [asp]) or (not flags and asp is not None):
+            raise ValueError("Der Standardkontakt in Microtech ist nicht mehr eindeutig zugeordnet.")
+        for role in roles:
+            _, key = fields[role]
+            number = _inventory_number(remote.get(f"default{key}AddressNumber"))
+            flag = f"isDefault{key}"
+            marked = [a for a in remote["addresses"] if a.get(flag) is True]
+            if (
+                ids._shopware_uuid(shop.get(f"default{key}AddressId"), "Adress-ID") != sw_id
+                or number not in (None, ans)
+                or (number is None and not marked)
+                or (marked and marked != [postal])
+                or (flag in postal and postal[flag] is not True)
+            ):
+                raise ValueError("Shopware und Microtech stimmen nicht mehr überein. Bitte erneut suchen.")
+
+        with transaction.atomic():
+            customer = Customer.objects.select_for_update().filter(erp_nr=erp_nr).first()
+            if not customer or ids._shopware_uuid(customer.api_id, "Kunden-ID") != customer_id:
+                raise ValueError(stale)
+            addresses = list(customer.addresses.select_for_update())
+            target = next((a for a in addresses if a.pk == address_id), None)
+            if (
+                not target or ids._shopware_uuid(target.api_id, "Adress-ID") != sw_id
+                or (target.erp_ans_nr, target.erp_asp_nr) != (ans, asp)
+                or target.erp_nr not in (None, int(erp_nr))
+                or sum((a.erp_ans_nr, a.erp_asp_nr) == (ans, asp) for a in addresses) != 1
+            ):
+                raise ValueError(stale)
+            ids._check_address_link(address_id, sw_id)
+            keys = [fields[role][0] for role in roles]
+            previous = {key: sorted(a.pk for a in addresses if getattr(a, key)) for key in keys}
+            if previous != confirmation.get("previous") or any(getattr(target, key) for key in keys):
+                raise ValueError(stale)
+            for key, old_ids in previous.items():
+                if old_ids:
+                    customer.addresses.filter(pk__in=old_ids).update(**{key: False})
+            customer.addresses.filter(pk=address_id).update(**dict.fromkeys(keys, True))
+            LogEntry.objects.log_actions(
+                user_id=user_id, queryset=Address.objects.filter(pk=address_id), action_flag=CHANGE,
+                change_message=f"Standardadressen in die Bridge übernommen. Bisherige Zuordnungen {previous}",
+            )
+        return {"address_id": address_id, "roles": roles}
+
     def set_address_default(
         self,
         *,
@@ -2256,25 +2396,25 @@ class CustomerSyncDirectionService(BaseService):
                 customer=customer, address=shipping_local, billing_address=billing_local,
             ).get("taxCategory")
 
-            # Validate both remote identities before writing either system.
-            if not follow_shopware:
-                shopware_service.update_customer(
-                    shopware_customer_id,
-                    {shopware_field: shopware_address_id},
-                )
-            contact_service.set_default_address_pair(
-                client=microtech_client,
-                erp_nr=erp_nr,
-                shipping_ans_nr=shipping_number,
-                billing_ans_nr=billing_number,
-                tax_category=tax_category,
-                selected_contacts={sub: number for sub, number in contact_pairs if sub == microtech_address_number},
-                force=True,
+            # Compare the complete pair before changing either remote system.
+            shop_current = _to_str(shopware_customer.get(shopware_field)).replace("-", "").lower()
+            selected = {sub: number for sub, number in contact_pairs if sub == microtech_address_number}
+            mt_current = all(
+                _mt_int(remote.get(f"default{key}AddressNumber")) == expected
+                and all(a.get(f"isDefault{key}") is (_mt_int(a["addressSubNumber"]) == expected)
+                        for a in remote_addresses)
+                for key, expected in (("Shipping", shipping_number), ("Billing", billing_number))
+            ) and not any(
+                contact_service.contact_default_changes(remote, sub, number) for sub, number in selected.items()
             )
-
-        # Both remote writes are performed before Django changes its local
-        # flags. A failed remote write therefore cannot make the comparison
-        # screen claim a fully synchronized default assignment.
+            if not follow_shopware and shop_current != shopware_address_id:
+                shopware_service.update_customer(shopware_customer_id, {shopware_field: shopware_address_id})
+            if not mt_current:
+                contact_service.set_default_address_pair(
+                    client=microtech_client, erp_nr=erp_nr,
+                    shipping_ans_nr=shipping_number, billing_ans_nr=billing_number,
+                    tax_category=tax_category, selected_contacts=selected, force=True,
+                )
 
         with transaction.atomic():
             locked_customer = Customer.objects.select_for_update().filter(pk=customer.pk).first()

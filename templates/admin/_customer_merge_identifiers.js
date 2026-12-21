@@ -82,6 +82,63 @@ function singleContactSuggestion(nr, local, ansNr = local?.erp_ans_nr) {
   return claimed ? null : {postal, person};
 }
 
+function bridgeContactTargets(nr, postal) {
+  const local = searchData[nr]?.django?.addresses || [];
+  const linked = local.filter(a => String(a.erp_ans_nr ?? '') === String(postal.ans_nr));
+  if (linked.length) return linked;
+  return local.filter(a => a.erp_ans_nr == null &&
+    ['street','postal_code','city'].every(key => normalizedContactText(a[key])
+      && normalizedContactText(a[key]) === normalizedContactText(postal[key]))
+    && (!a.country_code || !postal.country_code || normalizedContactText(a.country_code) === normalizedContactText(postal.country_code)));
+}
+
+// Only change the preview. Keep the saved snapshot for cancellation and validation.
+function previewContactNumbers(field, selected = false) {
+  const matrix = field.closest('.comparison-matrix');
+  if (!matrix || isContactPreview()) return;
+  const nr = field.closest('[data-erp-nr]').dataset.erpNr;
+  const [ans, asp] = field.querySelectorAll('input');
+  const pending = selected || field.querySelector('[data-pending]');
+  const postal = searchData[nr]?.microtech?.addresses?.find(a => String(a.ans_nr) === ans.value);
+  const person = postal?.contacts?.find(p => String(p.asp_nr) === asp.value);
+  const hint = field.querySelector('.mapping-enter-hint');
+  const valid = pending && person && ans.validity.valid && asp.validity.valid;
+  const heading = field.closest('.comparison-address-card').querySelector('.contact-person');
+  if (valid) heading.dataset.nextContact = assignmentName(person).join(' ').trim() || 'Ohne Namen';
+  else delete heading.dataset.nextContact;
+  hint.textContent = valid
+    ? 'Enter zum Bestätigen · Esc zum Verwerfen'
+    : pending && ans.value && !postal ? 'Anschrift nicht gefunden'
+    : pending && asp.value && !person ? 'AnspNr passt nicht zur Anschrift'
+    : 'Enter öffnet den Zuordnungsdialog';
+  for (const list of matrix.querySelectorAll('.postal-contacts')) {
+    const boxes = list.querySelectorAll('.postal-person-check');
+    const first = boxes[0];
+    if (!first || first.dataset.erpNr !== nr) continue;
+    const preview = Boolean(valid && first.dataset.ansNr === ans.value);
+    list.classList.toggle('is-preview', preview);
+    const status = list.querySelector('.postal-heading small');
+    status.textContent = preview ? 'Vorschau' : status.dataset.saved;
+    for (const box of boxes) {
+      box.checked = preview ? box.dataset.aspNr === asp.value : box.defaultChecked;
+      box.closest('.postal-person').classList.toggle('is-default', box.checked);
+      box.disabled = preview ? isRowLoading(nr) : box.dataset.locked === 'true';
+    }
+  }
+}
+
+function selectBridgeContact(field, ansNr, aspNr) {
+  const [ans, asp] = field.querySelectorAll('input');
+  const reset = ansNr === undefined;
+  ans.value = reset ? ans.defaultValue : ansNr;
+  asp.value = reset ? asp.defaultValue : aspNr;
+  const note = field.querySelector('.contact-suggestion');
+  note.hidden = !reset || !note.hasAttribute('data-suggested');
+  markPendingMapping(ans);
+  markPendingMapping(asp);
+  previewContactNumbers(field, !reset);
+}
+
 function editMicrotechNumbers(input) {
   const field = input.closest('.microtech-number-field');
   const [ans, asp] = field.querySelectorAll('input');
@@ -97,18 +154,20 @@ function editMicrotechNumbers(input) {
     note.hidden = true;
   }
   markPendingMapping(input);
+  previewContactNumbers(field);
 }
 
 function editableMicrotechMapping(address) {
   const suggestion = address.contactSuggestion;
   return `<div class="merge-identifier"><dt>microtech</dt><dd><div class="microtech-number-field"
       data-address-id="${esc(address.id)}" oninput="editMicrotechNumbers(event.target)"
-      onkeydown="if(event.key==='Enter'){event.preventDefault();this.querySelector('button').click()}">
+      onkeydown="if(event.key==='Enter'){event.preventDefault();updateMicrotechAddressMapping(event.target)}
+        if(event.key==='Escape'){event.preventDefault();selectBridgeContact(this)}">
       <div class="microtech-pair-title">Microtech-Zuordnung</div>
       <label>AnsNr<input type="number" min="0" value="${esc(suggestion?.postal.ans_nr ?? address.microtechAddressNumber)}" aria-label="microtech AnsNr" autocomplete="off"></label>
       <label>AnspNr<input type="number" min="0" value="${esc(suggestion?.person.asp_nr ?? address.microtechContactNumber)}" aria-label="microtech AnspNr" autocomplete="off"></label>
-      <button type="button" onclick="updateMicrotechAddressMapping(this)">Zuordnung prüfen</button>
-      <small class="contact-suggestion"${suggestion ? '' : ' hidden'}>Vorschlag · Name stimmt überein</small>
+      <small class="mapping-enter-hint" aria-live="polite">Enter öffnet den Zuordnungsdialog</small>
+      <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · Name stimmt überein</small>
   </div></dd></div>`;
 }
 function shopwareCustomerMapping(nr, raw, status = '') {

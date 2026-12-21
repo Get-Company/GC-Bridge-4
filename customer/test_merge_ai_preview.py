@@ -48,6 +48,11 @@ assert.equal(sources.microtech.addresses[0].is_shipping,true);
 const html=preview.render(snap,plan),before=preview.render(snap,plan,true);
 for(const text of ['SW6','GC-Bridge','Microtech','Gartenweg 8','Lieferadresse'])assert.ok(html.includes(text),text);
 assert.ok(html.includes('customer-ai-changed'));assert.ok(!before.includes('customer-ai-changed'));
+for(const view of [html,before]){
+  assert.ok(view.includes('<h3>Konto</h3>'));
+  assert.ok(view.indexOf('<h3>Adressen</h3>') > view.indexOf('<h3>Konto</h3>'));
+}
+assert.equal(html.split('<small>AnsNr 7 · AnspNr 0</small>').length-1,1);
 assert.doesNotMatch(html,/<(?:input|select|button)|onclick=/);
 """)
 
@@ -64,7 +69,8 @@ const document={getElementById(id){assert.equal(id,'results-rows');return rows;}
 const renderComparisonRow=number=>renderContactGroups(number,addressComparisonGroups(number));
 renderCustomerAIRecommendations(snap,plan);
 assert.equal(rows._aiArrowLayout,null);
-assert.ok(rows.innerHTML.includes('Nach Übernahme stimmen alle drei überein'));
+assert.ok(rows.innerHTML.includes('contact-agreement'));
+assert.ok(!rows.innerHTML.includes('Nach Übernahme stimmen alle drei überein'));
 assert.ok(!rows.innerHTML.includes('✓ Alle drei stimmen überein'));
 assert.ok(!rows.innerHTML.includes('✓ Standard'));
 let links;

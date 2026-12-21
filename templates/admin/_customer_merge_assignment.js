@@ -1,9 +1,11 @@
 /* One review dialog for the manual controls in both merge views. */
-function reviewAssignment({title, note, scope, choices, selected, explain, warning = true}) {
+function reviewAssignment({title, note, scope = '', choices = [], selected, explain, warning = true, confirmOnly = false}) {
   const dialog = document.getElementById('assignment-review');
   if (dialog.open) return Promise.resolve(null);
   const buttons = dialog.querySelector('.review-options');
   const submit = dialog.querySelector('[type=submit]');
+  dialog.querySelector('fieldset').hidden = confirmOnly;
+  dialog.querySelector('h2 span').hidden = confirmOnly;
   dialog.querySelector('h2 span').textContent = warning ? 'warning' : 'link';
   dialog.querySelector('#assignment-title').textContent = title;
   dialog.querySelector('#assignment-note').textContent = note;
@@ -15,8 +17,8 @@ function reviewAssignment({title, note, scope, choices, selected, explain, warni
       <small>${esc(item.detail)}</small></span></label>`).join('');
   let chosen = null;
   const refresh = () => {
-    chosen = choices[buttons.querySelector('input:checked')?.value] || null;
-    const result = chosen ? explain(chosen) : {};
+    chosen = confirmOnly || choices[buttons.querySelector('input:checked')?.value] || null;
+    const result = confirmOnly ? {label:'OK'} : chosen ? explain(chosen) : {};
     dialog.querySelector('#assignment-impact').textContent = result.impact || '';
     submit.textContent = result.label || 'Bestätigen';
     submit.disabled = !chosen;
@@ -35,7 +37,7 @@ function reviewAssignment({title, note, scope, choices, selected, explain, warni
     }, {once:true});
     refresh();
     dialog.showModal();
-    (buttons.querySelector('input:checked') || buttons.querySelector('input'))?.focus();
+    (buttons.querySelector('input:checked') || buttons.querySelector('input') || dialog.querySelector('[type=button]')).focus();
   });
 }
 
@@ -50,6 +52,52 @@ function showOrderAddressBackfillWarning(data) {
   if (pending.length) {
     alert('Adresse gespeichert. Die Bestelladressen für ' + pending.join(', ') +
       ' konnten nicht eindeutig abgeglichen werden. Bitte diese Bestellungen prüfen.');
+  }
+}
+
+async function confirmAddressCopy(button, source, target) {
+  if (button.disabled || isContactPreview()) return false;
+  const card = button.closest('.comparison-address-card');
+  const name = card.querySelector('.contact-person strong')?.textContent.trim();
+  const note = [
+    [name, card.dataset.street].filter(Boolean).join(' · '),
+    target === 'Microtech' ? 'Die Postanschrift gilt dort für alle ihre Ansprechpartner.' : '',
+  ].filter(Boolean).join('\n');
+  const confirmed = await reviewAssignment({
+    title: `Adresse wirklich von ${source} nach ${target} kopieren?`,
+    note, confirmOnly: true,
+  });
+  return confirmed && button.isConnected && !button.disabled;
+}
+
+async function transferMergeAddress(button) {
+  const card = button.closest('[data-system][data-address-id]');
+  const {erpNr, addressId, contactId} = card.dataset;
+  const action = button.dataset.transfer;
+  const routes = {
+    'from-shopware': ['Shopware', 'GC-Bridge', 'adopt-shopware-address', {erp_nr:erpNr, shopware_customer_id:searchData[erpNr]?.shopware?.id, shopware_address_id:addressId}],
+    'to-shopware': ['GC-Bridge', 'Shopware', 'adopt-django-address', {erp_nr:erpNr, django_address_id:Number(addressId)}],
+    'from-microtech': ['Microtech', 'GC-Bridge', 'transfer-microtech-address', {direction:'import', erp_nr:erpNr, ans_nr:Number(addressId),
+      asp_nr:contactId === '' ? null : Number(contactId)}],
+    'to-microtech': ['GC-Bridge', 'Microtech', 'transfer-microtech-address', {direction:'export', erp_nr:erpNr, address_id:Number(addressId)}],
+  };
+  const [source, target, endpoint, body] = routes[action];
+  if (!await confirmAddressCopy(button, source, target)) return;
+  const name = card.querySelector('.contact-person strong')?.textContent.trim();
+  const status = document.getElementById('address-transfer-status');
+  const idle = button.innerHTML;
+  button.disabled = true;
+  button.innerHTML = spinner();
+  status.textContent = '';
+  try {
+    await postMergeAssignment(endpoint, body);
+    status.textContent = (name || 'Adresse') + ' nach ' + target + ' kopiert.';
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.innerHTML = idle;
+    await refetchRow(erpNr, erpNr, {reloadShopware:action === 'to-shopware'});
   }
 }
 
@@ -125,6 +173,29 @@ function shopwareIdChoice(id, address, recommended) {
   };
 }
 
+async function copyShopwareAddressId(button) {
+  const card = button.closest('.comparison-address-card');
+  const text = card.dataset.addressId;
+  const label = button.querySelector('span:last-child');
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else {
+      // The internal Bridge is also used over HTTP without the Clipboard API.
+      const range = document.createRange();
+      range.selectNodeContents(card.querySelector('.merge-identifier dd'));
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (!document.execCommand('copy')) throw new Error();
+      selection.removeAllRanges();
+    }
+    label.textContent = 'Kopiert';
+  } catch {
+    window.prompt('SW6-Adress-ID zum Kopieren', text);
+  }
+  setTimeout(() => { label.textContent = 'ID kopieren'; }, 1800);
+}
+
 async function confirmShopwareId(erpNr, button, address, idValue, input, suggested) {
   const local = searchData[erpNr]?.django;
   const target = address ? local?.addresses?.find(a => String(a.id) === String(idValue)) : local;
@@ -187,17 +258,20 @@ function currentRoleAddresses(local, addresses) {
   return result;
 }
 
-function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal], suggestedPerson = null) {
+function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal], suggestedPerson = null, direct = false) {
   const contacts = postal.contacts || [];
   const wanted = contacts.find(p => String(p.asp_nr) === String(aspNr)) || suggestedPerson;
   const relevant = !role && (local.is_shipping || local.is_invoice)
     ? addresses.filter(a => local.is_shipping && a.is_shipping || local.is_invoice && a.is_invoice) : [postal];
-  const current = relevant.flatMap(a => (a.contacts || []).filter(p=>p.is_default === true));
+  direct = Boolean(direct && wanted);
+  const required = Boolean(direct || role || local.is_shipping || local.is_invoice || postal.is_shipping || postal.is_invoice);
+  const current = required ? relevant.flatMap(a => (a.contacts || []).filter(p=>p.is_default === true)) : [];
   const owners = new Map(addresses.flatMap(a => (a.contacts || []).map(p=>[p,a])));
   const candidates = wanted ? [wanted] : contacts.length ? contacts : [null];
-  const options = [...new Set([...current, ...candidates])];
+  const options = direct && wanted ? [wanted] : [...new Set([...current, ...candidates])];
+  if (!required && contacts.length && aspNr === '') options.push(null);
   const single = current.length === 1;
-  const mismatch = !single || current[0] !== wanted;
+  const mismatch = required && (!single || current[0] !== wanted);
   const active = local.is_shipping || local.is_invoice ? local : postal;
   const roles = role ? [role === 'billing' ? 'Rechnung' : 'Lieferung'] :
     [active.is_shipping && 'Lieferung',active.is_invoice && 'Rechnung'].filter(Boolean);
@@ -205,23 +279,27 @@ function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal]
     const owner = owners.get(person) || postal;
     const address = [owner.street, [owner.postal_code,owner.city].filter(Boolean).join(' ')].filter(Boolean).join(', ');
     return {
-      person, owner, name:person ? assignmentName(person).join(' ').trim() || 'Ohne Namen' : 'Anschrift ohne Ansprechpartner',
+      person, owner, name:person ? assignmentName(person).join(' ').trim() || 'Ohne Namen' : 'Nur die Anschrift zuordnen',
       detail:'AnsNr ' + owner.ans_nr + (person ? ' · AnspNr ' + person.asp_nr : '') + '\n' + address,
       tag:current.includes(person) ? single ? 'microtech-Std. · Empfohlen' :
         person === wanted ? 'Std. · Deine Auswahl' : 'microtech-Std.' : person && person === suggestedPerson ? (current.length ? 'Passender Name' : 'Passender Name · Empfohlen') : person && person === wanted ? 'Deine Auswahl' : '',
     };
   });
   return {
-    title:(!contacts.length && !current.length) || !mismatch ? 'Zuordnung bestätigen' : !current.length ? 'Standard festlegen' :
+    title:direct ? 'Ansprechpartner übernehmen' : role ? (role === 'billing' ? 'Rechnungsadresse' : 'Lieferadresse') + ' festlegen' :
+      (!contacts.length && !current.length) || !mismatch ? 'Zuordnung bestätigen' : !current.length ? 'Standardkontakt festlegen' :
       single ? 'Abweichender Ansprechpartner' : 'Mehrere Standards',
-    scope:!contacts.length ? 'Anschrift' : roles.length ? 'Standard für ' + roles.join(' und ') : 'Standard dieser Anschrift',
-    note:role ? (role === 'billing' ? 'Rechnungsadresse' : 'Lieferadresse') + ' in SW6, Bridge und microtech setzen.' :
+    scope:!contacts.length ? 'Anschrift' : roles.length ? 'Standard für ' + roles.join(' und ') : 'Zuordnung zur Bridge',
+    note:direct ? 'Die Bridge übernimmt für ' + localAddressLabel(local) + ' die AnsNr ' + postal.ans_nr + ' und AnspNr ' + wanted.asp_nr
+      + '. Diese Person ist danach Standard dieser Microtech-Anschrift.' :
+      role ? (role === 'billing' ? 'Rechnungsadresse' : 'Lieferadresse') + ' in SW6, Bridge und microtech setzen.' :
+      !required && contacts.length ? 'Der Standardansprechpartner in Microtech bleibt unverändert.' :
       contacts.length && !current.length ? 'Kein Standard in microtech.' : '',
     choices, warning:contacts.length > 0 && mismatch,
-    selected:single ? options.indexOf(current[0]) : current.length || (!wanted && contacts.length) ? -1 : 0,
+    selected:direct ? 0 : single ? options.indexOf(current[0]) : current.length || (!wanted && contacts.length) ? -1 : 0,
     explain:({person,name,owner}) => {
       const before = owner.contacts.filter(p=>p.is_default);
-      const setsDefault = person && (before.length !== 1 || person !== before[0]);
+      const setsDefault = required && person && (before.length !== 1 || person !== before[0]);
       const adopt = person && assignmentName(person).some(Boolean)
         && assignmentName(local).join(' ').toLowerCase() !== assignmentName(person).join(' ').toLowerCase();
       const effect = [];
@@ -230,12 +308,14 @@ function microtechReviewOptions(postal, local, aspNr, role, addresses = [postal]
       }
       if (setsDefault && before.length) effect.push('Bisherige Standards an Anschrift ' + owner.ans_nr + ' werden abgewählt.');
       if (adopt) effect.push('Die Bridge übernimmt Name und Kontaktdaten von ' + name + '.');
-      return {impact:effect.join(' '), label:setsDefault ? name + ' als Std. setzen' : 'Zuordnung bestätigen'};
+      const label = direct ? 'Übernehmen' : role ? (role === 'billing' ? 'Rechnungsadresse' : 'Lieferadresse') + ' festlegen'
+        : setsDefault ? name + ' als Standardkontakt wählen' : 'Zuordnung bestätigen';
+      return {impact:effect.join(' '), label};
     },
   };
 }
 
-async function confirmMicrotechMapping(control, addressId, ansNr, aspNr, role = '') {
+async function confirmMicrotechMapping(control, addressId, ansNr, aspNr, role = '', direct = false) {
   const nr = control.closest('[data-erp-nr]')?.dataset.erpNr || Object.keys(searchData).find(key =>
     searchData[key].django?.addresses?.some(a => String(a.id) === String(addressId)));
   const local = searchData[nr]?.django?.addresses?.find(a=>String(a.id)===String(addressId));
@@ -254,10 +334,20 @@ async function confirmMicrotechMapping(control, addressId, ansNr, aspNr, role = 
   const suggestion = singleContactSuggestion(nr, local, ansNr);
   const suggestedPerson = suggestion && (aspNr === '' || String(suggestion.person.asp_nr) === String(aspNr))
     ? suggestion.person : null;
-  const choice = await reviewAssignment(microtechReviewOptions(target, local, aspNr, role, mt.addresses, suggestedPerson));
+  const review = microtechReviewOptions(target, local, aspNr, role, mt.addresses, suggestedPerson, direct);
+  if (role) {
+    const otherField = role === 'billing' ? 'is_shipping' : 'is_invoice';
+    const other = searchData[nr].shopware?.addresses?.find(a => a[otherField]);
+    if (other?.id && canonicalShopwareId(other.id) === canonicalShopwareId(local.api_id)) {
+      review.note = 'Damit gilt diese Adresse für Lieferung und Rechnung in Shopware, Bridge und Microtech.';
+    }
+  }
+  const choice = await reviewAssignment(review);
   if (!choice) return renderRowCells(nr);
   const {person,owner:postal} = choice;
   const confirmation = {
+    set_standard_contact:direct && !!person,
+    standard_postal:Boolean(postal.is_shipping || postal.is_invoice),
     confirmed:true, erp_nr:String(nr), previous:{ans_nr:local.erp_ans_nr ?? null,asp_nr:local.erp_asp_nr ?? null},
     defaults:postal.contacts.filter(p=>p.is_default).map(p=>Number(p.asp_nr)).sort((a,b)=>a-b),
     postal:[postal.street,postal.postal_code,postal.city].map(v=>String(v || '').trim()),
@@ -282,24 +372,116 @@ async function confirmMicrotechMapping(control, addressId, ansNr, aspNr, role = 
   }
 }
 
-async function updateMicrotechAddressMapping(button) {
-  const field = button.closest('.microtech-number-field');
+async function updateMicrotechAddressMapping(input) {
+  const field = input.closest('.microtech-number-field');
   const [ans, asp] = field.querySelectorAll('input');
   if (!ans.value || !ans.checkValidity() || !asp.checkValidity()) return alert('Bitte AnsNr und AnspNr prüfen.');
-  return confirmMicrotechMapping(button, field.dataset.addressId, ans.value, asp.value);
+  if ([...field.closest('.comparison-matrix').querySelectorAll('[data-pending]')].some(e => !field.contains(e))) {
+    return alert('Bitte die andere Änderung zuerst speichern oder mit Escape verwerfen.');
+  }
+  return confirmMicrotechMapping(input, field.dataset.addressId, ans.value, asp.value, '', asp.value !== '');
 }
 
-async function assignMicrotechMapping(select) {
-  if (select.value) return confirmMicrotechMapping(select, select.value, select.dataset.ansNr, select.dataset.aspNr);
+async function chooseStandardContact(input) {
+  input.checked = input.defaultChecked;
+  if (input.disabled || isContactPreview()) return;
+  const {erpNr:nr, ansNr, aspNr} = input.dataset;
+  const mt = searchData[nr]?.microtech;
+  const postal = mt?.addresses?.find(a => String(a.ans_nr) === ansNr);
+  const contacts = postal?.contacts || [];
+  const person = contacts.find(p => String(p.asp_nr) === aspNr);
+  if (!person || String(mt.erp_nr) !== nr) return alert('Ansprechpartner nicht gefunden. Bitte erneut suchen.');
+  const current = contacts.filter(p => p.is_default === true);
+  const matrix = input.closest('.comparison-matrix');
+  const edits = [...matrix.querySelectorAll('[data-pending]')];
+  const pending = edits[0]?.closest('.microtech-number-field');
+  if (edits.length && (!pending || edits.some(e => !pending.contains(e)) ||
+      pending.querySelector('input').value !== ansNr)) {
+    return alert('Bitte die andere Änderung zuerst speichern oder mit Escape verwerfen.');
+  }
+  const targets = bridgeContactTargets(nr, postal);
+  const owners = targets.filter(a => a.is_shipping || a.is_invoice);
+  const linked = targets.filter(a => String(a.erp_asp_nr ?? '') === aspNr);
+  const target = pending ? searchData[nr].django.addresses.find(a => String(a.id) === pending.dataset.addressId)
+    : targets.length === 1 ? targets[0] : owners.length === 1 ? owners[0]
+    : linked.length === 1 && !owners.length ? linked[0] : null;
+  const alreadyDefault = current.length === 1 && current[0] === person;
+  const clear = alreadyDefault && !pending && !postal.is_shipping && !postal.is_invoice
+    && (!targets.length || linked.some(a => String(a.erp_ans_nr ?? '') === ansNr));
+  if (!clear && (pending || targets.length)) {
+    if (!target || linked.some(a => a.id !== target.id)) {
+      return alert('Mehrere Bridge-Adressen gehören zu dieser Anschrift. Bitte die Zuordnung in der Bridge-Spalte prüfen.');
+    }
+    const field = pending || [...matrix.querySelectorAll('.microtech-number-field')]
+      .find(f => f.dataset.addressId === String(target.id));
+    if (!field) return alert('Bitte die zugehörige Bridge-Adresse zuerst einblenden.');
+    selectBridgeContact(field, ansNr, aspNr);
+    return confirmMicrotechMapping(input, target.id, ansNr, aspNr, '', true);
+  }
+  if (alreadyDefault && !clear) return;
+  const display = p => (assignmentName(p).join(' ').trim() || 'Ohne Namen') + ' · Nr. ' + p.asp_nr;
+  const confirmation = {
+    confirmed:true, erp_nr:nr, ans_nr:Number(ansNr), asp_nr:Number(aspNr),
+    person:assignmentName(person), defaults:current.map(p=>Number(p.asp_nr)).sort((a,b)=>a-b),
+    postal:[postal.street,postal.postal_code,postal.city].map(v=>String(v || '').trim()),
+  };
+  const choice = await reviewAssignment({
+    title:clear ? 'Standardmarkierung entfernen' : 'Standardansprechpartner ändern', scope:'Anschrift ' + ansNr + ' · Kunde ' + nr,
+    note:clear ? 'Der Ansprechpartner bleibt erhalten. Diese Anschrift hat danach keinen Standardkontakt.'
+      : 'Nur der Standardkontakt dieser Microtech-Anschrift ändert sich.',
+    choices:[{name:display(person),detail:confirmation.postal.filter(Boolean).join(' ')}],
+    selected:0, warning:clear || current.length > 1,
+    explain:()=>({label:clear ? 'Markierung entfernen' : 'Als Standard übernehmen', impact:clear ? '' : current.length
+      ? 'Bisherige Auswahl · ' + current.map(display).join(', ') : 'Bisher ist kein Standard gesetzt.'}),
+  });
+  if (!choice) return;
+  if (clear) confirmation.clear = true;
+  const list = input.closest('.postal-contacts');
+  list.setAttribute('aria-busy','true');
+  list.querySelectorAll('input').forEach(box=>{ box.disabled = true; });
+  try {
+    await postMergeAssignment('update-ids', {action:'set_microtech_standard_contact', confirmation});
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    await refetchRow(nr,nr);
+  }
 }
 
-function chooseStandardContact(button) {
-  const {addressId, ansNr, aspNr} = button.dataset;
-  return confirmMicrotechMapping(button, addressId, ansNr, aspNr);
-}
+async function selectAddressRole(button) {
+  if (button.disabled) return;
+  const {erpNr:nr, addressId} = button.closest('.address-role-row').dataset;
+  const {role, localOnly} = button.dataset;
+  if (button.closest('.comparison-matrix')?.querySelector('[data-pending]')) {
+    return alert('Bitte die geänderten Zuordnungen zuerst speichern oder zurücksetzen.');
+  }
+  const row = searchData[nr];
+  const local = row?.django?.addresses?.find(a => String(a.id) === addressId);
+  if (!local) return;
+  if (localOnly !== 'true') return confirmMicrotechMapping(button, addressId, local.erp_ans_nr, local.erp_asp_nr ?? '', role);
 
-async function setSynchronizedAddressDefault(erpNr, djangoAddressId, role, button) {
-  if (button.dataset.defaultCurrent === 'true') return;
-  const local = searchData[erpNr]?.django?.addresses?.find(a=>String(a.id)===String(djangoAddressId));
-  if (local) return confirmMicrotechMapping(button, djangoAddressId, local.erp_ans_nr, local.erp_asp_nr ?? '', role);
+  const field = role === 'shipping' ? 'is_shipping' : 'is_invoice';
+  const label = role === 'shipping' ? 'Standardlieferanschrift' : 'Standardrechnungsanschrift';
+  const old = row.django.addresses.filter(a => a[field]);
+  const choice = await reviewAssignment({
+    title:label + ' übernehmen', scope:'Kunde ' + nr, selected:0, warning:!!old.length,
+    note:'Shopware und Microtech stimmen überein. Nur die Markierung in der Bridge wird geändert.',
+    choices:[{name:localAddressLabel(local), detail:[local.street, local.postal_code, local.city].filter(Boolean).join(' ')}],
+    explain:() => ({label:'In der Bridge übernehmen',
+      impact:old.length ? 'Ersetzt die bisherige Auswahl für diese Rolle in der Bridge.' : ''}),
+  });
+  if (!choice) return;
+  button.disabled = true;
+  try {
+    await postMergeAssignment('set-address-default', {
+      role:'bridge', django_address_id:Number(addressId),
+      confirmation:{confirmed:true, erp_nr:nr, customer_id:row.django.api_id, address_id:local.api_id,
+        ans_nr:local.erp_ans_nr, asp_nr:local.erp_asp_nr ?? null, roles:[role],
+        previous:{[field]:old.map(a=>a.id).sort((a,b)=>a-b)}},
+    });
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    await refetchRow(nr,nr,{reloadShopware:true});
+  }
 }

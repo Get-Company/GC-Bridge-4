@@ -232,7 +232,7 @@
     };
     const cards=(number,key,addresses)=>addresses.length?uniqueAddresses(number,key,addresses).map(address=>{
       const changed=!before&&(address.members.some(r=>r._changed)||address.contacts.some(c=>c.changed));
-      const numbers=key==='microtech' || key==='django' ? contactNumbers(address) : '';
+      const numbers=key==='django' ? contactNumbers(address) : '';
       const details=address.members.length>1?`<details class="customer-ai-records"><summary>${address.members.length} Datensätze</summary>${address.members.map(raw=>`<div>${raw.is_invoice?'Rechnung · ':''}${raw.is_shipping?'Lieferung · ':''}${!before&&raw._changed?'Änderung vorgeschlagen':''}<span>${key==='django'?`Bridge ${esc(raw.id)} · SW6 ${esc(raw.api_id)||'—'}<br>Microtech AnsNr ${esc(raw.erp_ans_nr??'—')} · AnspNr ${esc(raw.erp_asp_nr??'—')}`:key==='microtech'?`Microtech AnsNr ${esc(raw.ans_nr)}`:`SW6 ${esc(raw.id)}`}</span></div>`).join('')}</details>`:'';
       return `<article data-address-count="${address.members.length}" class="comparison-address-card ${contactCardClass(address)}">
         ${contactNotice(address)}
@@ -262,16 +262,17 @@
         return JSON.stringify(roles(true))===JSON.stringify(roles(false));
       });
       let html=`<section class="customer-ai-customer"><h4>Kunde ${esc(number)}</h4><div class="comparison-matrix"><div class="comparison-matrix-corner">${before?'Ist-Zustand':'Vorschlag'}</div>${SYSTEMS.map(system=>`<div class="comparison-system-header">${esc(system.label)}</div>`).join('')}`;
+      html+=comparisonSection('Konto');
       html+=row('Kunde',(key,c,raw)=>raw?raw._mergedInto?`<span class="customer-ai-removed">Zusammenführen → ${esc(raw._mergedInto)}</span>`:value(c.customerNr):value(''));
       html+=row('Name',(key,c)=>value(c?.name));
       html+=row('E-Mail / Zugang',(key,c)=>value(c?.email,!before&&c?.email!==normalize(original[number]?.[key],key)?.email));
+      html+=comparisonSection('Adressen');
       if(combined)html+=row('Rechnung & Lieferung',(key,c)=>value(role(key,c,true),!before&&(role(key,c,true)!==role(key,normalize(original[number]?.[key],key),true)||role(key,c,false)!==role(key,normalize(original[number]?.[key],key),false))));
       else{
         html+=row('Rechnung',(key,c)=>value(role(key,c,true),!before&&role(key,c,true)!==role(key,normalize(original[number]?.[key],key),true)));
         html+=row('Lieferung',(key,c)=>value(role(key,c,false),!before&&role(key,c,false)!==role(key,normalize(original[number]?.[key],key),false)));
       }
       const groups=visualGroups(number);
-      html+=comparisonSection('Adresszuordnungen');
       html+=groups.map((group,index)=>contactComparisonRow(
         {...group,label:group.microtech.length?group.label:`Adresse ${index+1}`},
         SYSTEMS.map(system=>cards(number,system.key,group[system.key]))

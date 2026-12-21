@@ -92,8 +92,9 @@ MAPPING_KINDS = ("link_customer", "link_shopware_address", "link_microtech_addre
 MAPPING_INSTRUCTIONS = """Du empfiehlst ausschließlich Zuordnungen VORHANDENER Adressen in SW6, GC-Bridge und Microtech.
 SW6 ist maßgeblich: die dort gewählten Rechnungs- und Lieferadressen haben Vorrang.
 Abweichende Microtech-Standardrollen durch set_billing/set_shipping an diese Auswahl angleichen.
-Prüfe auch isDefault je Anschrift. Bei Kontakten muss die konkrete Person eindeutig zugeordnet sein.
-AnspNr 0 ist gültig. Eine reine Anschriftzuordnung genügt nur bei Anschriften ohne Ansprechpartner.
+Prüfe isDefault für die gewählte Liefer- und Rechnungsanschrift. Bei anderen Anschriften ist ein Standardkontakt optional.
+Bei Kontaktzuordnungen muss die konkrete Person eindeutig sein.
+AnspNr 0 ist gültig. Für eine Standardanschrift mit Ansprechpartnern ist eine konkrete Person erforderlich.
 Keine Shopware-Standardadresse umwählen. Historische Bestellungen entscheiden keine aktuelle Standardrolle.
 Vorhandene Rechnungs-/Lieferdatensätze statt rollenfreier identischer Zusatzadressen zuordnen.
 Zwei exakt identische GC-Bridge-Kopien dürfen dieselbe Microtech AnsNr/AnspNr erhalten;
