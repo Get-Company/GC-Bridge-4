@@ -282,6 +282,19 @@ function protectStandardAddresses(groups) {
     const addresses = [...group.shopware, ...group.django, ...group.microtech];
     if (addresses.some(a => a.isShipping || a.isBilling || a.contactRequired || a.roleConflicts?.length)) {
       for (const address of addresses) address.deleteProtected = true;
+      // Another contact at the same postal address is not itself a default.
+      // Only offer the unlinked Bridge copy if the default contact stays put.
+      const [postal] = group.microtech;
+      const defaults = postal?.contactOptions?.filter(person => person.isDefault) || [];
+      if (group.django.length > 1 && defaults.length === 1 && !postal.roleConflicts.length &&
+          !postal.shippingConflict && !postal.billingConflict && group.django.some(a =>
+            (a.isShipping || a.isBilling) && (!postal.isShipping || a.isShipping) &&
+            (!postal.isBilling || a.isBilling) && a.microtechContactNumber === defaults[0].microtechContactNumber)) {
+        for (const a of group.django) {
+          if (!a.isShipping && !a.isBilling && !a.apiId && a.microtechContactNumber !== defaults[0].microtechContactNumber)
+            a.deleteProtected = false;
+        }
+      }
     }
     for (const postal of group.microtech) {
       if (postal.deleteProtected) protectedPostals.add(postal.microtechAddressNumber);
@@ -531,7 +544,7 @@ function addressComparisonGroups(nr, sourceData = searchData) {
       [...local, ...sw].forEach(item => { item.contactSuffix = `(AnspNr ${aspNr})`; });
     }
     if (local.length > 1) {
-      remote.contactWarning = 'Mehrere Bridge-Adressen verwenden diese AnsNr. Shopware-Adressen abgleichen und die Nummern in der überzähligen Zeile entfernen.';
+      remote.contactWarning = 'Mehrere Bridge-Adressen verwenden diese AnsNr. Bitte die Zuordnung prüfen und nur überzählige Nebenadressen zum Löschen markieren.';
     } else if (address.roleConflicts.length) {
       remote.contactWarning = `Widersprüchliche Angaben zur ${address.roleConflicts.join(' und ')}.`;
     } else if ((remote.isBilling && duplicateBilling) || (remote.isShipping && duplicateShipping)) {

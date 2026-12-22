@@ -583,11 +583,17 @@ def customer_update_ids_api(request):
             if not request.user.has_perm("customer.change_address"):
                 raise PermissionDenied
             changes = body.get("changes")
+            deletions = body.get("deletions", [])
+            if deletions and not request.user.has_perm("customer.delete_address"):
+                raise PermissionDenied
             with transaction.atomic():
-                saved = service.save_address_link_batch(customer_id, changes)
+                saved = service.save_address_link_batch(customer_id, changes, deletions=deletions)
+                audit = {"address_links": changes}
+                if deletions:
+                    audit["deleted_addresses"] = deletions
                 LogEntry.objects.log_actions(
                     user_id=request.user.pk, queryset=Address.objects.filter(pk__in=[r["address_id"] for r in saved]),
-                    action_flag=CHANGE, change_message=json.dumps({"address_links": changes}, ensure_ascii=False),
+                    action_flag=CHANGE, change_message=json.dumps(audit, ensure_ascii=False),
                 )
             result = {"saved": saved}
             result["backfills"] = [

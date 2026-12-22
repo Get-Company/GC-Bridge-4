@@ -1448,7 +1448,7 @@ class CustomerIdUpdateService(BaseService):
             )
 
     @transaction.atomic
-    def save_address_link_batch(self, customer_id: int, changes: list) -> list[dict]:
+    def save_address_link_batch(self, customer_id: int, changes: list, *, deletions: list | None = None) -> list[dict]:
         """Validate one customer's final keys before committing any of its mapping changes."""
         if type(customer_id) is not int or not isinstance(changes, list) or not changes:
             raise ValueError("Kunde oder Adressänderungen fehlen.")
@@ -1456,17 +1456,36 @@ class CustomerIdUpdateService(BaseService):
         if not customer:
             raise ValueError("Kunde nicht gefunden.")
         addresses = {a.pk: a for a in customer.addresses.select_for_update()}
-        pending = {}
-        for change in changes:
+        if deletions is None:
+            deletions = []
+        if not isinstance(deletions, list):
+            raise ValueError("Ungültige Löschliste.")
+
+        def reviewed_address(change):
             if not isinstance(change, dict) or type(change.get("address_id")) is not int:
                 raise ValueError("Ungültige Adresse.")
             pk = change["address_id"]
             address = addresses.get(pk)
-            if not address or pk in pending:
+            if not address:
                 raise ValueError("Adresse fehlt oder ist doppelt angegeben.")
             previous = {"api_id": address.api_id, "ans_nr": address.erp_ans_nr, "asp_nr": address.erp_asp_nr}
             if change.get("previous") != previous:
                 raise ValueError("Die Zuordnung hat sich geändert. Bitte neu laden.")
+            return address
+
+        # Remove only from the locked snapshot until the final assignments pass validation.
+        removed = set()
+        for deletion in deletions:
+            address = reviewed_address(deletion)
+            if address.is_shipping or address.is_invoice:
+                raise ValueError("Standardliefer- und Standardrechnungsadressen sind geschützt.")
+            removed.add(address.pk)
+            del addresses[address.pk]
+        pending = {}
+        for change in changes:
+            pk = reviewed_address(change).pk
+            if pk in pending:
+                raise ValueError("Adresse fehlt oder ist doppelt angegeben.")
             api_id = self._shopware_uuid(change.get("api_id"), "Adress-ID", allow_empty=True)
             if not {"ans_nr", "asp_nr"} <= change.keys():
                 raise ValueError("Beide Nummernfelder sind erforderlich.")
@@ -1490,6 +1509,8 @@ class CustomerIdUpdateService(BaseService):
         if len(set(ids)) != len(ids):
             raise ValueError("SW6-Adress-ID mehrfach zugeordnet.")
         # Release only the reviewed keys inside the transaction so swaps work in either order.
+        if removed:
+            customer.addresses.filter(pk__in=removed).delete()
         customer.addresses.filter(pk__in=pending).update(api_id="")
         for pk in sorted(pending, key=lambda key: pending[key]["api_id"]):
             address, row = addresses[pk], pending[pk]

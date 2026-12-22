@@ -21,7 +21,8 @@ class MergeAISearchProgressTest(SimpleTestCase):
         template = (ROOT / 'templates/admin/customer_merge_ai.html').read_text()
         search = template.split('/* ── search ─', 1)[1].split('const MICROTECH_JOB_TIMEOUT_MS', 1)[1]
         search = 'const MICROTECH_JOB_TIMEOUT_MS' + search.split('/* ── render rows', 1)[0]
-        search = search.replace('startSearchFromOrderCustomer();', '')
+        draft = (ROOT / 'templates/admin/_customer_merge_draft.js').read_text()
+        search = draft.split('function saveAllButton(', 1)[0] + search.replace('startSearchFromOrderCustomer();', '')
         script = (ROOT / 'customer/static/customer/js/merge_ai.js').read_text()
         gate = 'function updateStart()' + script.split('function updateStart()', 1)[1].split('function renderActivity', 1)[0]
         harness = r'''

@@ -2647,6 +2647,71 @@ assert.equal(local.erp_asp_nr,1);
 assert.equal(postal.contacts[1].is_default,false);
 ''')
 
+    def test_duplicate_secondary_address_is_released_with_the_new_link_even_if_numbers_were_cleared(self):
+        self.run_js(r'''
+const nr = '31560', sw = 'a'.repeat(32), defaults = {is_shipping:true,is_invoice:true};
+const extra = {id:11,erp_ans_nr:0,erp_asp_nr:0};
+const main = {id:12,erp_ans_nr:0,erp_asp_nr:1,...defaults};
+searchData[nr] = {
+  django:{id:5,addresses:[extra,main]},
+  shopware:{id:'b'.repeat(32),addresses:[{id:sw,...defaults}]},
+  microtech:{erp_nr:nr,addresses:[{ans_nr:0,...defaults,contacts:[
+    {asp_nr:0,is_default:false},{asp_nr:1,is_default:true},
+  ]}]},
+};
+for (const clear of [false,true]) {
+  clearCustomerDraft(nr);
+  setDraftLink(nr,main,{...linkValues(main),api_id:sw});
+  assert.throws(()=>buildDraftPlan(nr),/AnsNr 0/);
+  if (clear) setDraftLink(nr,extra,{api_id:'',ans_nr:null,asp_nr:null});
+  assert.deepEqual(availableAddressIds(nr,'django'),['11']);
+  assert.equal(availableAddressIds(nr,'microtech').length,0);
+  assert.equal(availableAddressIds(nr,'shopware').length,0);
+  toggleAddr({checked:true,value:'11'},nr,'django');
+  const steps = buildDraftPlan(nr).steps;
+  assert.equal(steps.length,1);
+  assert.equal(steps[0].endpoint,'update-ids');
+  const {action,changes,deletions} = steps[0].body;
+  assert.equal(action,'save_address_link_batch');
+  assert.deepEqual(changes,[{address_id:12,previous:linkValues(main),api_id:sw,ans_nr:0,asp_nr:1}]);
+  assert.deepEqual(deletions,[{address_id:11,previous:{api_id:'',ans_nr:0,asp_nr:0}}]);
+  toggleAddr({checked:false,value:'11'},nr,'django');
+  assert.throws(()=>buildDraftPlan(nr),/AnsNr 0|beide Microtech-Nummern/);
+}
+assert.equal(networkCalls.length,0);
+''')
+
+    def test_only_colliding_bridge_deletions_are_included_in_the_link_batch(self):
+        self.run_js(r'''
+const nr = '10001', sw = 'a'.repeat(32);
+const target = {id:11,erp_ans_nr:0,erp_asp_nr:1};
+const source = {id:12,api_id:sw.toUpperCase(),erp_ans_nr:2,erp_asp_nr:0};
+searchData[nr] = {django:{id:5,addresses:[target,source,{id:13,erp_ans_nr:3,erp_asp_nr:0}]}};
+setDraftLink(nr,target,{...linkValues(target),api_id:sw});
+toggleAddr({checked:true,value:'13'},nr,'django');
+assert.throws(()=>buildDraftPlan(nr),/bereits vergeben/);
+toggleAddr({checked:true,value:'12'},nr,'django');
+const steps = buildDraftPlan(nr).steps;
+assert.equal(steps.length,2);
+assert.deepEqual(steps[0].body.deletions,[{address_id:12,previous:linkValues(source)}]);
+assert.deepEqual(steps[1],{endpoint:'delete-addresses',body:{erp_nr:nr,address_ids:[13]}});
+const draft = customerDraft(nr);
+for (const body of [{django_address_id:12},{direction:'export',address_id:12}]) {
+  draft.copies.test = {body};
+  assert.throws(()=>buildDraftPlan(nr),/Kopie/);
+  delete draft.copies.test;
+}
+draft.contacts[2] = {linkedId:12};
+assert.throws(()=>buildDraftPlan(nr),/Kontakt/);
+delete draft.contacts[2];
+confirmCustomerDraft = async ()=>'save';
+setNextResponse(async () => ({ok:false,json:async()=>({error:'Zuordnung geändert'})}));
+await assert.rejects(saveCustomerDraft(nr),/Zuordnung geändert/);
+assert.equal(networkCalls.length,1);
+assert.equal(networkCalls[0].body.action,'save_address_link_batch');
+assert.equal(addressSelection(nr,'django').size,2);
+''')
+
     def test_one_save_per_customer_and_discard_without_requests(self):
         self.run_js(r'''
 const nr='10001', other='10002';

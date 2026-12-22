@@ -194,7 +194,20 @@ function buildDraftPlan(nr) {
   const post = (endpoint, body) => steps.push({endpoint,body});
   const update = body => post('update-ids',body);
   const validId = id => !id || /^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.test(id);
-  const changes = Object.values(d.links);
+  const selected = addressSelection(nr,'django');
+  const removing = id => selected.has(String(id));
+  const changes = Object.values(d.links).filter(link => !removing(link.address_id));
+  // Only release keys needed by this batch. Unrelated deletions (including
+  // former defaults) must wait until the other operations have succeeded.
+  const release = (original.django?.addresses || []).filter(a => removing(a.id) && changes.some(link =>
+    (link.ans_nr != null && link.ans_nr === a.erp_ans_nr) ||
+    (link.api_id && canonicalShopwareId(link.api_id) === canonicalShopwareId(a.api_id))));
+  if (release.some(a => a.is_shipping || a.is_invoice))
+    throw Error('Bitte zuerst die neue Standardadresse speichern. Die bisherige Standardadresse ist noch geschützt.');
+  const releaseIds = new Set(release.map(a => a.id));
+  if (Object.values(d.contacts).some(choice => removing(choice.linkedId)) ||
+      Object.values(d.copies).some(({body}) => removing(body.django_address_id ?? body.address_id)))
+    throw Error('Eine zum Löschen markierte Bridge-Adresse ist noch für einen Kontakt oder eine Kopie ausgewählt.');
   for (const link of changes) {
     const id = canonicalShopwareId(link.api_id);
     if (id && Object.values(searchData).some(r=>canonicalShopwareId(r.shopware?.id)===id)) throw Error('Kunden-ID im Adressfeld.');
@@ -206,13 +219,14 @@ function buildDraftPlan(nr) {
           && link.ans_nr === link.previous.ans_nr && link.asp_nr === link.previous.asp_nr))
       throw Error('Bitte eine SW6-Adress-ID oder beide Microtech-Nummern angeben.');
     for (const other of locals) {
-      if (other.id === link.address_id) continue;
+      if (other.id === link.address_id || removing(other.id)) continue;
       if (id && canonicalShopwareId(other.api_id) === id) throw Error('SW6-ID bereits vergeben · Bridge-Adresse ' + other.id);
       if (link.ans_nr != null && other.erp_ans_nr === link.ans_nr)
         throw Error('AnsNr ' + link.ans_nr + ' ist bereits der Bridge-Adresse ' + other.id + ' zugeordnet.');
     }
   }
-  if (changes.length) update({action:'save_address_link_batch',customer_id:row.django.id,changes});
+  if (changes.length) update({action:'save_address_link_batch',customer_id:row.django.id,changes,
+    deletions:release.map(a => ({address_id:a.id,previous:linkValues(a)}))});
   for (const {field,value} of Object.values(d.account)) {
     if (field === 'api_id' && value && Object.values(searchData).some(r=>r.shopware?.addresses?.some(a=>canonicalShopwareId(a.id)===canonicalShopwareId(value))))
       throw Error('Adress-ID im Kundenstamm.');
@@ -286,12 +300,15 @@ function buildDraftPlan(nr) {
     const available = availableAddressIds(nr,key,groups);
     if (ids.some(id=>!available.includes(id))) throw Error('Eine markierte Adresse ist geschützt. Bitte die Auswahl prüfen.');
     if (key==='shopware') deletions.push({endpoint:'delete-shopware-addresses',body:{customer_id:row.shopware.id,address_ids:ids}});
-    if (key==='django') deletions.push({endpoint:'delete-addresses',body:{erp_nr:nr,address_ids:ids.map(Number)}});
+    if (key==='django') {
+      const remaining = ids.map(Number).filter(id => !releaseIds.has(id));
+      if (remaining.length) deletions.push({endpoint:'delete-addresses',body:{erp_nr:nr,address_ids:remaining}});
+    }
     if (key==='microtech') {
       for (let i=0;i<ids.length;i+=10) deletions.push({endpoint:'delete-microtech-addresses',body:{erp_nr:nr,address_numbers:ids.slice(i,i+10).map(Number)}});
     }
   }
-  if (numbers.length && (deletions.length || (d.account['django.erp_nr'] && (changes.length || roles.length || Object.keys(d.contacts).length || Object.keys(d.copies).length))))
+  if (numbers.length && (deletions.length || release.length || (d.account['django.erp_nr'] && (changes.length || roles.length || Object.keys(d.contacts).length || Object.keys(d.copies).length))))
     throw Error('Bitte die Kundennummer separat ändern, damit die Adressen dem richtigen Konto zugeordnet bleiben.');
   numbers.forEach(update);
   return {steps:[...steps,...deletions]};
