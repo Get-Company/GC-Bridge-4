@@ -1435,6 +1435,59 @@ class CustomerIdUpdateService(BaseService):
         logger.info("Shopware address mapping changed: {} -> {} (address {})", old_api_id, new_api_id, address.pk)
         return {"old_api_id": old_api_id, "new_api_id": new_api_id}
 
+    @transaction.atomic
+    def save_address_links(
+        self, address_id: int, value: str, numbers: dict, previous: dict, *, move_from: int | None = None,
+    ) -> dict:
+        """Save the three reviewed fields together, without changing either external system."""
+        address = Address.objects.select_for_update().select_related("customer").filter(pk=address_id).first()
+        if not address:
+            raise ValueError("Adresse nicht gefunden.")
+        current = {"api_id": address.api_id, "ans_nr": address.erp_ans_nr, "asp_nr": address.erp_asp_nr}
+        if current != previous:
+            raise ValueError("Die Zuordnung hat sich geändert. Bitte erneut laden.")
+        api_id = self._shopware_uuid(value, "Adress-ID", allow_empty=True)
+        if not isinstance(numbers, dict) or set(numbers) != {"ans_nr", "asp_nr"} or any(
+            n is not None and (type(n) is not int or not 0 <= n <= 2147483647) for n in numbers.values()
+        ):
+            raise ValueError("Bitte AnsNr und AnspNr prüfen.")
+        ans, asp = numbers["ans_nr"], numbers["asp_nr"]
+        if not api_id and (ans is None or asp is None):
+            raise ValueError("Eine SW6-Adress-ID oder beide Microtech-Nummern müssen gesetzt bleiben.")
+        if move_from is not None:
+            if type(move_from) is not int or move_from == address_id or not api_id:
+                raise ValueError("Ungültige Quelladresse.")
+            source = Address.objects.select_for_update().filter(pk=move_from, customer=address.customer).first()
+            if not source or self._shopware_uuid(source.api_id, "Adress-ID", allow_empty=True) != api_id:
+                raise ValueError("Die bisherige SW6-Zuordnung hat sich geändert. Bitte erneut laden.")
+            source.api_id = ""
+            source.save(update_fields=["api_id", "updated_at"])
+        if api_id:
+            self._check_manual_address_link(address_id, api_id)
+        if current["api_id"] != api_id:
+            address.api_id = api_id
+            address.save(update_fields=["api_id", "updated_at"])
+        if (ans, asp) != (address.erp_ans_nr, address.erp_asp_nr):
+            self._save_microtech_numbers(address, ans, asp)
+        return {"previous": current, "saved": {"api_id": api_id, **numbers}, "move_from": move_from}
+
+    @classmethod
+    def _check_manual_address_link(cls, address_id: int, api_id: str) -> None:
+        from django.db import connection
+
+        # Empty IDs may repeat. Serialize concurrent assignments of the same normalized ID.
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [api_id])
+        if cls._shopware_links(Customer, api_id).exists():
+            raise ValueError("Diese ID ist eine Shopware-Kunden-ID. Bitte die Adress-ID verwenden.")
+        other = cls._shopware_links(Address, api_id).exclude(pk=address_id).select_related("customer").first()
+        if other:
+            raise ValueError(
+                f"SW6-Adress-ID bereits vergeben bei Kunde {other.customer.erp_nr}, "
+                f"Bridge-Adresse {other.pk} ({other.street}). Bitte zuerst dort die Zuordnung lösen."
+            )
+
     def set_microtech_standard_contact(self, confirmation: dict) -> dict:
         """Change only the default contact of the reviewed Microtech postal address."""
         from customer.services.customer_upsert_microtech import (
@@ -1670,6 +1723,10 @@ class CustomerIdUpdateService(BaseService):
             if not same:
                 raise ValueError("Diese microtech-Anschrift/Ansprechpartner-Zuordnung ist bereits vergeben.")
 
+        return self._save_microtech_numbers(address, ans_nr, asp_nr)
+
+    @staticmethod
+    def _save_microtech_numbers(address: Address, ans_nr: int | None, asp_nr: int | None) -> dict[str, Any]:
         old_mapping = {"ans_nr": address.erp_ans_nr, "asp_nr": address.erp_asp_nr}
         number = _to_str(address.customer.erp_nr)
         address.erp_nr = int(number) if number.isdecimal() else None
@@ -2197,7 +2254,6 @@ class CustomerSyncDirectionService(BaseService):
                 not target or ids._shopware_uuid(target.api_id, "Adress-ID") != sw_id
                 or (target.erp_ans_nr, target.erp_asp_nr) != (ans, asp)
                 or target.erp_nr not in (None, int(erp_nr))
-                or sum((a.erp_ans_nr, a.erp_asp_nr) == (ans, asp) for a in addresses) != 1
             ):
                 raise ValueError(stale)
             ids._check_address_link(address_id, sw_id)

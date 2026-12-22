@@ -138,16 +138,19 @@
   .contact-person small { font-size: .75rem; white-space: nowrap; }
   .contact-company { font-size: .87rem; color: #344b63; }
   .contact-note { font-size: .79rem; font-weight: 600; color: #086760; }
-  .contact-footer .sw-copy-id {
-    display: inline-flex; gap: .3rem; align-items: center; justify-content: center;
-    font: 600 .74rem/1.35 system-ui, sans-serif;
-    cursor: pointer; min-height: 1.65rem;
+  .contact-footer .sw-address-id .merge-identifier { display: block; }
+  .sw-address-id dd { user-select: all; cursor: text; margin-top: .3rem; }
+  .contact-footer .shopware-id-field .identifier-warning { font: 600 .8rem/1.45 system-ui, sans-serif; }
+  .contact-footer:not(:has([data-pending])) .save-address-links { display: none; }
+  .contact-footer .microtech-number-field .save-address-links {
+    grid-column: 1 / -1; background: #12675e; color: white; border-radius: .4rem;
+    padding: .5rem; font: 600 .8rem/1.35 system-ui, sans-serif; cursor: pointer;
   }
-  .contact-footer .sw-copy-id:hover { text-decoration: underline; }
-  .sw-copy-id .material-symbols-outlined { font-size: .9rem; }
-  .contact-footer .merge-identifier:has(.sw-copy-id) { display: block; }
-  .contact-footer .merge-identifier:has(.sw-copy-id) dt { justify-content: space-between; }
-  @media (pointer: coarse) { .contact-footer .sw-copy-id { min-height: 44px; } }
+  .contact-footer .microtech-number-field .save-address-links:hover { background: #0c514b; }
+  .contact-footer .microtech-number-field .save-address-links:disabled { background: #64748b; cursor: not-allowed; }
+  .contact-footer .shopware-id-field:has([aria-invalid=true]) .identifier-warning {
+    display: block; padding: .45rem; border-radius: .4rem; background: #fff1db; color: #85430c;
+  }
   .contact-footer { padding-top: .55rem; border-top: 1px solid #dfe7ee; }
   .contact-footer .merge-address-identifiers { padding: 0; border: 0; background: transparent; }
   .contact-footer .merge-identifier { grid-template-columns: 5rem minmax(0, 1fr); align-items: center; gap: .4rem; }
@@ -174,8 +177,8 @@
   }
   .microtech-number-field label { color: #53677c; font: 550 .75rem/1.35 system-ui, sans-serif; }
   .microtech-number-field input { display: block; min-height: 2.25rem; margin-top: .2rem; font-size: .9rem; color: #182c45; }
-  .mapping-enter-hint { display: none; grid-column: 1 / -1; color: #526379; font-size: .75rem; }
-  .microtech-number-field:focus-within .mapping-enter-hint,
+  .mapping-enter-hint { display: none; grid-column: 1 / -1; grid-row: 5; color: #526379; font-size: .75rem; }
+  .microtech-number-field:has(input:focus) .mapping-enter-hint,
   .microtech-number-field:has([data-pending]) .mapping-enter-hint { display: block; }
   .postal-contacts { margin-top: .25rem; }
   .postal-heading, .postal-person {

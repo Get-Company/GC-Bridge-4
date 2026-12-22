@@ -137,7 +137,7 @@ function markPendingMapping(input) {
   }
 }
 
-function checkShopwareId(input) {
+function checkShopwareId(input, refreshOthers = true) {
   const wrapper = input.closest('.shopware-id-field');
   const id = canonicalShopwareId(input.value);
   const address = input.dataset.idKey === 'address_id';
@@ -150,15 +150,34 @@ function checkShopwareId(input) {
   } else if (id && !address && all.some(sw => sw.addresses?.some(a => canonicalShopwareId(a.id) === id))) {
     error = 'Adress-ID im Kundenstamm. Bitte Kunden-ID wählen.';
   }
+  delete input.dataset.moveFrom;
+  if (address && id && !error) {
+    const other = searchData[input.dataset.erpNr]?.django?.addresses?.find(a =>
+      String(a.id) !== input.dataset.idValue && canonicalShopwareId(a.api_id) === id);
+    if (other) {
+      const where = [other.street, other.city].filter(Boolean).join(', ') || localAddressLabel(other);
+      const source = input.closest('.comparison-matrix')?.querySelector('[data-id-key="address_id"][data-id-value="' + other.id + '"]');
+      if (source && !source.value.trim()) input.dataset.moveFrom = String(other.id);
+      else error = 'SW6-ID bereits vergeben · ' + where + ' (Bridge-Adresse ' + other.id + '). Zum Verschieben zuerst dort die ID entfernen.';
+    }
+  }
   input.setCustomValidity(error);
   input.setAttribute('aria-invalid', String(Boolean(error)));
-  wrapper.querySelector('button').disabled = !!error;
+  const save = wrapper.querySelector('button') || input.closest('.comparison-address-card')?.querySelector('.save-address-links');
+  if (save) save.disabled = !!error;
   wrapper.querySelector('.identifier-warning').textContent = error ? '⚠ ' + error : '';
-  if (address) wrapper.querySelector('.identifier-status').textContent = '';
+  if (address) wrapper.querySelector('.identifier-status').textContent = input.dataset.moveFrom
+    ? 'Die ID wird beim Speichern von Bridge-Adresse ' + input.dataset.moveFrom + ' hierher verschoben.' : '';
   const matches = address ? matchesShopwareAddressId(input.dataset.erpNr, id) : id && id === input.dataset.suggested;
   wrapper.classList.toggle('id-match', Boolean(!error && matches));
   wrapper.classList.toggle('id-mismatch', !!id && !!input.dataset.suggested && id !== input.dataset.suggested);
   markPendingMapping(input);
+  if (address && refreshOthers) {
+    const matrix = input.closest('.comparison-matrix');
+    for (const other of matrix?.querySelectorAll('[data-id-key="address_id"][data-pending]') || []) {
+      if (other !== input) checkShopwareId(other, false);
+    }
+  }
   return !error;
 }
 
@@ -173,29 +192,6 @@ function shopwareIdChoice(id, address, recommended) {
     id, name:name || (id ? 'Eingegebene ID' : 'Zuordnung lösen'),
     detail:id, tag:recommended ? 'SW6 · Empfohlen' : 'Deine Auswahl',
   };
-}
-
-async function copyShopwareAddressId(button) {
-  const card = button.closest('.comparison-address-card');
-  const text = card.dataset.addressId;
-  const label = button.querySelector('span:last-child');
-  try {
-    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
-    else {
-      // The internal Bridge is also used over HTTP without the Clipboard API.
-      const range = document.createRange();
-      range.selectNodeContents(card.querySelector('.merge-identifier dd'));
-      const selection = window.getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      if (!document.execCommand('copy')) throw new Error();
-      selection.removeAllRanges();
-    }
-    label.textContent = 'Kopiert';
-  } catch {
-    window.prompt('SW6-Adress-ID zum Kopieren', text);
-  }
-  setTimeout(() => { label.textContent = 'ID kopieren'; }, 1800);
 }
 
 async function confirmShopwareId(erpNr, button, address, idValue, input, suggested) {
@@ -227,12 +223,14 @@ async function confirmShopwareId(erpNr, button, address, idValue, input, suggest
     await postMergeAssignment('update-ids', {
       action:address ? 'update_shopware_address_id' : 'update_shopware_id',
       [address ? 'address_id' : 'customer_id']:Number(idValue), value:choice.id,
+      ...(address ? {previous_id:target.api_id || ''} : {}),
     });
     await refetchRow(erpNr, erpNr);
     renderMergeSection();
   } catch (error) {
-    alert(error.message);
-    renderRowCells(erpNr);
+    const warning = button.closest('.shopware-id-field')?.querySelector('.identifier-warning');
+    if (warning) warning.textContent = error.message;
+    else alert(error.message);
   } finally { button.disabled = false; button.innerHTML = idle; }
 }
 
@@ -379,14 +377,59 @@ async function confirmMicrotechMapping(control, addressId, ansNr, aspNr, role = 
   }
 }
 
+async function saveAddressLinks(button) {
+  if (isContactPreview() || button.disabled) return;
+  const card = button.closest('.comparison-address-card');
+  const matrix = card.closest('.comparison-matrix');
+  const {erpNr:nr, addressId} = card.dataset;
+  const local = searchData[nr].django.addresses.find(a => String(a.id) === addressId);
+  const input = card.querySelector('textarea');
+  const [ans, asp] = card.querySelectorAll('.microtech-number-field input');
+  if (!checkShopwareId(input) || !ans.reportValidity() || !asp.reportValidity()) return;
+  const value = canonicalShopwareId(input.value);
+  const numbers = {ans_nr:ans.value === '' ? null : Number(ans.value), asp_nr:asp.value === '' ? null : Number(asp.value)};
+  const previous = {api_id:local.api_id || '', ans_nr:local.erp_ans_nr ?? null, asp_nr:local.erp_asp_nr ?? null};
+  const status = card.querySelector('.identifier-status');
+  const moveFrom = input.dataset.moveFrom;
+  if (!value && (numbers.ans_nr === null || numbers.asp_nr === null)) {
+    status.textContent = 'SW6-ID oder beide Microtech-Nummern angeben. Zum Verschieben die ID in der Zielzeile speichern.';
+    return;
+  }
+  if ([...matrix.querySelectorAll('[data-pending]')].some(e =>
+    !card.contains(e) && !(moveFrom && e.dataset.idKey === 'address_id' && e.dataset.idValue === moveFrom && !e.value.trim()))) {
+    status.textContent = 'Bitte zuerst die Änderung in der anderen Zeile speichern oder zurücknehmen.';
+    return;
+  }
+  const changedId = value !== canonicalShopwareId(previous.api_id);
+  if (!changedId && numbers.ans_nr === previous.ans_nr && numbers.asp_nr === previous.asp_nr) {
+    status.textContent = 'Zuordnung bereits gespeichert.';
+    return;
+  }
+  const shared = numbers.ans_nr !== null && numbers.asp_nr !== null && searchData[nr].django.addresses.some(a =>
+    a.id !== local.id && a.erp_ans_nr === numbers.ans_nr && a.erp_asp_nr === numbers.asp_nr);
+  const note = [
+    moveFrom ? 'Die ID wird von Bridge-Adresse ' + moveFrom + ' auf Adresse ' + addressId + ' verschoben.' : '',
+    changedId ? 'SW6-ID · ' + (value || 'Zuordnung lösen') : '',
+    changedId && previous.api_id ? 'Bisher · ' + previous.api_id : '',
+    'AnsNr ' + (numbers.ans_nr ?? '—') + ' · AnspNr ' + (numbers.asp_nr ?? '—'),
+    shared ? 'Diese Microtech-Zuordnung wird bereits verwendet. Nur bei gleicher Anschrift und gleichem Ansprechpartner gemeinsam nutzen.' : '',
+    'Die Standards in Shopware und Microtech bleiben unverändert.',
+  ].filter(Boolean).join('\n');
+  if (!await reviewAssignment({title:'Zuordnung in der Bridge speichern?',note,confirmOnly:true})) return;
+  button.disabled = true;
+  try {
+    await postMergeAssignment('update-ids', {action:'save_address_links',address_id:Number(addressId),
+      value,numbers,previous,...(moveFrom ? {move_from:Number(moveFrom)} : {})});
+    await refetchRow(nr,nr);
+    renderMergeSection();
+  } catch (error) {
+    card.querySelector('.identifier-warning').textContent = error.message;
+  } finally { button.disabled = false; }
+}
+
 async function updateMicrotechAddressMapping(input) {
   const field = input.closest('.microtech-number-field');
-  const [ans, asp] = field.querySelectorAll('input');
-  if (!ans.value || !ans.checkValidity() || !asp.checkValidity()) return alert('Bitte AnsNr und AnspNr prüfen.');
-  if ([...field.closest('.comparison-matrix').querySelectorAll('[data-pending]')].some(e => !field.contains(e))) {
-    return alert('Bitte die andere Änderung zuerst speichern oder mit Escape verwerfen.');
-  }
-  return confirmMicrotechMapping(input, field.dataset.addressId, ans.value, asp.value, '', asp.value !== '');
+  return saveAddressLinks(field.querySelector('.save-address-links'));
 }
 
 async function chooseStandardContact(input) {

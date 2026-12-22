@@ -440,10 +440,7 @@ function addressTransferArrows(nr, source, address) {
 }
 
 function shopwareAddressTools(address) {
-  const active = !isContactPreview() && address.id;
-  const copy = active ? `<button type="button" class="sw-copy-id" onclick="copyShopwareAddressId(this)">
-      <span class="material-symbols-outlined" aria-hidden="true">content_copy</span><span aria-live="polite">ID kopieren</span></button>` : '';
-  return `<dl class="merge-identifiers merge-address-identifiers">${identifierRows([['SW6-Adress-ID', address.id, copy]])}</dl>`;
+  return `<dl class="merge-identifiers merge-address-identifiers sw-address-id">${identifierRows([['SW6-Adress-ID', address.id]])}</dl>`;
 }
 
 function comparisonAddressCard(nr, sysKey, address) {
@@ -468,7 +465,8 @@ function comparisonAddressCard(nr, sysKey, address) {
       data-contact-id="${esc(address.contacts?.[0]?.microtechContactNumber ?? '')}" data-erp-nr="${esc(nr)}">
     ${addressTransferArrows(nr, sysKey, address)}${contactNotice(address)}
     <div class="contact-content min-w-0">
-      ${contactRoleBadges(address)}
+      ${contactRoleBadges(address.sharedPostal || address)}
+      ${address.sharedPostal ? '<small>Gemeinsame Microtech-Anschrift</small>' : ''}
       ${contactDetails(address, checkbox, sysKey)}
       ${footer}
     </div>
@@ -587,13 +585,23 @@ function addressComparisonGroups(nr, sourceData = searchData) {
       });
       markUsed(local, djangoIndex, usedDjango);
       markUsed(sw, shopwareIndex, usedShopware);
-      groups.push({
-        label: `Anschrift ${ansNr}${contact ? ` · Kontakt ${aspNr}` : ''}`,
-        detail: pairDetail(ansNr, aspNr),
-        shopware: sw,
-        django: local,
-        microtech: [remote],
-      });
+      // A single Microtech record can serve distinct SW6 delivery and billing rows.
+      for (const subset of local.length > 1 ? local.map(item => [item]) : [local]) {
+        const shops = local.length > 1
+          ? sw.filter(a => canonicalShopwareId(a.id) === canonicalShopwareId(subset[0].apiId)) : sw;
+        const display = {...remote};
+        if (local.length > 1) {
+          display.sharedPostal = remote;
+          for (const field of ['isShipping', 'isBilling']) {
+            if (sw.some(a => a[field]) && !shops.some(a => a[field])) display[field] = false;
+          }
+        }
+        groups.push({
+          label: `Anschrift ${ansNr}${contact ? ` · Kontakt ${aspNr}` : ''}`,
+          detail: pairDetail(ansNr, aspNr),
+          shopware: shops, django: subset, microtech: [display],
+        });
+      }
     });
   });
 
@@ -661,8 +669,7 @@ function compareContactGroups(groups, sources) {
     if (id === customerId || (id === localCustomerId && !mapped)) return 'SW6-Kunden-ID im Feld für die Adress-ID.';
     if (!mapped && !sources.shopware.unavailable) return 'SW6-Adress-ID passt zu keiner Adresse dieses Kunden.';
     if (linkedIds.get(id) > 1) return 'SW6-Adress-ID mehrfach zugeordnet.';
-    if (!mapped) return '';
-    if (person(mapped) && person(item) && person(mapped) !== person(item)) return 'Ansprechpartner weicht ab. SW6-Adress-ID prüfen.';
+
     return '';
   };
   for (const group of groups) {
@@ -673,6 +680,9 @@ function compareContactGroups(groups, sources) {
       const id = canonicalShopwareId(item.apiId);
       const mapped = byId.get(id);
       const warning = idWarning(item, id, mapped);
+      if (mapped && person(mapped) && person(item) && person(mapped) !== person(item)) {
+        item.contactWarning ||= 'Ansprechpartner weicht ab.';
+      }
       if (warning) {
         item.idWarning = warning;
         item.contactWarning = warning;

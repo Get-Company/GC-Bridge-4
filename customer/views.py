@@ -576,6 +576,24 @@ def customer_update_ids_api(request):
             result = update(target, value)
             if is_address and value:
                 result["order_address_backfill"] = _backfill_orders_after_mapping(target)
+        elif action == "save_address_links":
+            from django.contrib.admin.models import CHANGE, LogEntry
+            from customer.models import Address
+
+            if not request.user.has_perm("customer.change_address"):
+                raise PermissionDenied
+            if type(address_id) is not int or address_id < 1 or "value" not in body or "customer_id" in body:
+                raise ValueError("Bitte genau eine Bridge-Adresse und ihre Zuordnung angeben.")
+            with transaction.atomic():
+                result = service.save_address_links(
+                    address_id, value, body.get("numbers"), body.get("previous"), move_from=body.get("move_from"),
+                )
+                LogEntry.objects.log_actions(
+                    user_id=request.user.pk, queryset=Address.objects.filter(pk=address_id), action_flag=CHANGE,
+                    change_message=json.dumps({"address_links": result}, ensure_ascii=False),
+                )
+            if value and result["saved"]["ans_nr"] is not None:
+                result["order_address_backfill"] = _backfill_orders_after_mapping(address_id)
         elif action == "set_microtech_standard_contact":
             if not request.user.has_perm("customer.change_address"):
                 raise PermissionDenied

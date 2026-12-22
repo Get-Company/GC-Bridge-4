@@ -251,6 +251,63 @@ class CustomerMergeAddressRetentionTest(SimpleTestCase):
         source_address.delete.assert_called_once()
 
 
+class ManualAddressLinksTest(SimpleTestCase):
+    def setUp(self):
+        self.editor = CustomerIdUpdateService()
+        self.target = Address(pk=11, api_id="a" * 32, customer=Customer(pk=5, erp_nr="45631"),
+                              erp_ans_nr=1, erp_asp_nr=0, erp_asp_id=7, erp_ans_id=9)
+        self.previous = {"api_id": self.target.api_id, "ans_nr": 1, "asp_nr": 0}
+        self.locked = self.enterContext(patch("customer.services.customer_merge.Address")).objects.select_for_update()
+        self.locked.select_related.return_value.filter.return_value.first.return_value = self.target
+        self.target.save = MagicMock()
+
+    def save_links(self, value, ans, asp, **kwargs):
+        return self.editor.save_address_links.__wrapped__(
+            self.editor, 11, value, {"ans_nr": ans, "asp_nr": asp}, self.previous, **kwargs,
+        )
+
+    def test_existing_sw6_link_can_be_cleared_while_sharing_zero_pair(self):
+        self.save_links("", 0, 0)
+        self.assertEqual((self.target.api_id, self.target.erp_ans_nr, self.target.erp_asp_nr), ("", 0, 0))
+        self.assertIsNone(self.target.erp_asp_id)
+        self.assertIsNone(self.target.erp_ans_id)
+
+    def test_manual_links_reject_missing_identity_bad_numbers_and_stale_edits(self):
+        for ans, asp in ((None, None), (0, None), (None, 0), (False, 0), (1, -1)):
+            with self.assertRaises(ValueError):
+                self.save_links("", ans, asp)
+        self.target.api_id = "d" * 32
+        with self.assertRaisesRegex(ValueError, "geändert"):
+            self.save_links("", 0, 0)
+        self.target.save.assert_not_called()
+
+    @patch.object(CustomerIdUpdateService, "_check_manual_address_link")
+    def test_cut_and_paste_rechecks_source_and_can_clear_microtech(self, check):
+        source = Address(pk=12, api_id="b" * 32)
+        source.save = MagicMock()
+        self.locked.filter.return_value.first.return_value = source
+        with self.assertRaisesRegex(ValueError, "geändert"):
+            self.save_links("c" * 32, 0, 0, move_from=12)
+        source.save.assert_not_called()
+        self.save_links("B" * 32, None, None, move_from=12)
+        self.locked.filter.assert_called_with(pk=12, customer=self.target.customer)
+        check.assert_called_once_with(11, "b" * 32)
+        self.assertEqual(source.api_id, "")
+        self.assertEqual((self.target.api_id, self.target.erp_ans_nr, self.target.erp_asp_nr), ("b" * 32, None, None))
+
+    @patch("django.db.connection")
+    @patch.object(CustomerIdUpdateService, "_shopware_links")
+    def test_duplicate_sw6_id_checked_again_on_save(self, links, connection):
+        connection.vendor = "postgresql"
+        links.return_value.exists.return_value = False
+        peer = Address(pk=55, street="Parkweg", customer=Customer(erp_nr="45632"))
+        links.return_value.exclude.return_value.select_related.return_value.first.return_value = peer
+        with self.assertRaisesRegex(ValueError, "45632.*55"):
+            self.save_links("C" * 32, 0, 0)
+        links.return_value.exclude.assert_called_once_with(pk=11)
+        self.target.save.assert_not_called()
+
+
 class CustomerIdUpdateViewTest(SimpleTestCase):
     @patch("customer.views.CustomerIdUpdateService")
     def test_bridge_name_update_is_dispatched(self, service_class):
@@ -2371,26 +2428,39 @@ const script = SCRIPT;
 const assertions = ASSERTIONS;
 vm.runInNewContext(script + '\n(async () => {' + assertions + '\n})().catch(error => { console.error(error); process.exitCode = 1; });', {...sandbox, process});
 '''.replace("SCRIPT;", json.dumps(script) + ";").replace("ASSERTIONS;", json.dumps(assertions) + ";").replace("SAVED_OPERATION;", json.dumps(saved) + ";")
-        result = subprocess.run([shutil.which("node"), "-e", harness], text=True, capture_output=True, timeout=10)
+        result = subprocess.run([shutil.which("node"), "-"], input=harness, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_shopware_address_id_copy_does_not_change_the_mapping(self):
+    def test_shared_microtech_pair_keeps_both_shopware_default_rows(self):
+        self.run_js(r'''
+const nr = '45631', id = 'a'.repeat(32);
+const roles = [{is_shipping:true}, {is_invoice:true}];
+const addresses = roles.map((role, i) => ({...role,id:String(i+1).repeat(32),firstName:'Ada'}));
+const locals = addresses.map((a,i) => ({...roles[i],id:i+1,api_id:a.id,first_name:'Ada',erp_ans_nr:0,erp_asp_nr:0}));
+searchData[nr] = {
+  shopware:{id,addresses}, django:{api_id:id,addresses:locals},
+  microtech:{erp_nr:nr,addresses:[{ans_nr:0,is_shipping:true,is_invoice:true,
+    contacts:[{asp_nr:0,first_name:'Ada',is_default:true}]}]},
+};
+const groups = addressComparisonGroups(nr);
+assert.equal(groups.length,2);
+assert.ok(groups.every(g=>g.agreement && g.django.length===1 && g.microtech[0].deleteProtected));
+assert.deepEqual(groups.map(synchronizedAddressDefaults),[
+  {shipping:true,billing:false},{shipping:false,billing:true}
+]);
+locals[1].is_invoice=false;
+const billing = addressComparisonGroups(nr).find(g=>g.django[0].id===2);
+assert.ok(!billing.agreement);
+assert.match(defaultAddressControls(nr,billing), /data-role="billing" data-local-only="true"/);
+''')
+
+    def test_shopware_id_is_plain_selectable_text(self):
         self.run_js(r'''
 const id = 'a'.repeat(32);
 const html = shopwareAddressTools({id});
-assert.match(html, /ID kopieren/);
-assert.doesNotMatch(html, /draggable|ondrag|ID zuordnen/);
-assert.doesNotMatch(shopwareAddressTools({id:''}), /ID kopieren/);
-let copied;
-globalThis.navigator = {clipboard:{writeText:async value => { copied = value; }}};
-const label = {textContent:'ID kopieren'};
-await copyShopwareAddressId({closest:()=>({dataset:{addressId:id}}),querySelector:()=>label});
-assert.equal(copied, id);
-assert.equal(label.textContent,'Kopiert');
-runScheduledTimers();
-assert.equal(label.textContent,'ID kopieren');
+assert.ok(html.includes(id));
+assert.doesNotMatch(html, /draggable|ondrag|ID zuordnen|ID kopieren|<button/);
 assert.equal(networkCalls.length,0);
-assert.equal(getRefreshCount(),0);
 ''')
 
     def test_address_copy_requires_confirmation_for_each_direction(self):
@@ -2489,7 +2559,7 @@ chosen.is_default = true;
 assert.equal(microtechReviewOptions(postal, {}, '1', '').selected, -1);
 ''')
 
-    def test_sole_matching_contact_prefills_bridge_and_reviews_before_writing(self):
+    def test_sole_matching_contact_is_suggested_without_refilling_empty_fields(self):
         self.run_js(r'''
 const nr = '12754';
 const place = {street:'Feldweg 3',postal_code:'74076',city:'Heilbronn'};
@@ -2501,8 +2571,8 @@ const original = JSON.stringify(data);
 const groups = addressComparisonGroups(nr);
 const bridge = groups.flatMap(group => group.django)[0];
 assert.equal(bridge.contactWarning, 'Microtech-Zuordnung noch offen.');
-assert.match(editableMicrotechMapping(bridge), /value="0" aria-label="microtech AnspNr"/);
-assert.match(editableMicrotechMapping(bridge), /class="contact-suggestion" data-suggested>Vorschlag · noch nicht gespeichert/);
+assert.match(editableMicrotechMapping(bridge), /value=""[^>]+aria-label="microtech AnspNr"/);
+assert.match(editableMicrotechMapping(bridge), /class="contact-suggestion" data-suggested>Vorschlag · AnsNr 0 · AnspNr 0/);
 const remote = groups.flatMap(group => group.microtech).find(a => a.suggestedLocal);
 const card = comparisonAddressCard(nr, 'microtech', remote);
 assert.match(card, /postal-person-check/);

@@ -40,9 +40,9 @@ function editableShopwareMapping(label, value, action, idKey, idValue, erpNr, st
     : matches ? ' id-match' : '';
   return `<div class="merge-identifier"><dt>${identifierLabel(label, status)}</dt><dd><div class="customer-number-field shopware-id-field${state}">
       <textarea rows="2" aria-label="${esc(label)}" autocomplete="off" spellcheck="false"
-        data-erp-nr="${esc(erpNr)}" data-id-key="${esc(idKey)}" data-id-value="${esc(idValue)}"
+        data-erp-nr="${esc(erpNr)}" data-id-key="${esc(idKey)}" data-action="${esc(action)}" data-id-value="${esc(idValue)}"
         data-suggested="${esc(suggested)}" oninput="checkShopwareId(this)" aria-invalid="${Boolean(swapped)}">${esc(value)}</textarea>
-      <button type="button" onclick="updateShopwareMapping(this, '${esc(action)}')" ${swapped ? 'disabled' : ''}>Speichern</button>
+      ${isCustomer ? `<button type="button" onclick="updateShopwareMapping(this, '${esc(action)}')" ${swapped ? 'disabled' : ''}>Speichern</button>` : ''}
       <span class="identifier-warning" role="alert">${esc(warning)}</span>
       ${isCustomer ? '' : '<span class="identifier-status" role="status"></span>'}
   </div></dd></div>`;
@@ -139,7 +139,7 @@ function editMicrotechNumbers(input) {
     const nr = field.closest('[data-erp-nr]').dataset.erpNr;
     const local = searchData[nr]?.django?.addresses?.find(a => String(a.id) === field.dataset.addressId);
     const suggestion = ans.value ? singleContactSuggestion(nr, local, ans.value) : null;
-    asp.value = suggestion?.person.asp_nr ?? '';
+    if (suggestion) note.textContent = 'Vorschlag · AnsNr ' + ans.value + ' · AnspNr ' + suggestion.person.asp_nr;
     note.hidden = !suggestion;
     markPendingMapping(asp);
   } else {
@@ -154,13 +154,14 @@ function editableMicrotechMapping(address) {
   const suggestion = address.contactSuggestion;
   return `<div class="merge-identifier"><dt>microtech</dt><dd><div class="microtech-number-field"
       data-address-id="${esc(address.id)}" oninput="editMicrotechNumbers(event.target)"
-      onkeydown="if(event.key==='Enter'){event.preventDefault();updateMicrotechAddressMapping(event.target)}
+      onkeydown="if(event.key==='Enter' && event.target.tagName==='INPUT'){event.preventDefault();updateMicrotechAddressMapping(event.target)}
         if(event.key==='Escape'){event.preventDefault();selectBridgeContact(this)}">
       <div class="microtech-pair-title">Microtech-Zuordnung</div>
-      <label>AnsNr<input type="number" min="0" value="${esc(suggestion?.postal.ans_nr ?? address.microtechAddressNumber)}" aria-label="microtech AnsNr" autocomplete="off"></label>
-      <label>AnspNr<input type="number" min="0" value="${esc(suggestion?.person.asp_nr ?? address.microtechContactNumber)}" aria-label="microtech AnspNr" autocomplete="off"></label>
+      <label>AnsNr<input type="number" min="0" value="${esc(address.microtechAddressNumber)}" max="2147483647" aria-label="microtech AnsNr" autocomplete="off"></label>
+      <label>AnspNr<input type="number" min="0" value="${esc(address.microtechContactNumber)}" max="2147483647" aria-label="microtech AnspNr" autocomplete="off"></label>
       <small class="mapping-enter-hint" aria-live="polite">Enter öffnet den Zuordnungsdialog</small>
-      <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · noch nicht gespeichert</small>
+      <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · AnsNr ${esc(suggestion?.postal.ans_nr ?? '')} · AnspNr ${esc(suggestion?.person.asp_nr ?? '')}</small>
+      <button type="button" class="save-address-links" onclick="saveAddressLinks(this)">Zuordnung speichern</button>
   </div></dd></div>`;
 }
 function shopwareCustomerMapping(nr, raw, status = '') {
