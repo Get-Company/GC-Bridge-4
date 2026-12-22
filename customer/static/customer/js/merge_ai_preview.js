@@ -238,7 +238,7 @@
         ${contactNotice(address)}
         <div class="contact-content min-w-0">
           ${contactRoleBadges(address)}
-          ${contactDetails(address)}
+          ${contactDetails(address, '', key)}
           ${numbers || changed || details ? `<div class="contact-footer">${numbers}
             ${changed ? `<span class="customer-ai-change-tag customer-ai-changed">${address.members.some(r=>r._new)?'Neu':'Vorgeschlagen'}</span>` : ''}
             ${details}</div>` : ''}

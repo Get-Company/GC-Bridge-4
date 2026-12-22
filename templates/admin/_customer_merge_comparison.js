@@ -132,7 +132,14 @@ function contactRoleBadges(address) {
     : '<span class="contact-role">Keine Standardadresse</span>'}</div>`;
 }
 
-function contactDetails(address, checkbox = '') {
+function microtechReferences(address) {
+  const number = value => value == null || value === '' ? '—' : esc(value);
+  const contacts = (address.contacts || []).map(person => number(person.microtechContactNumber));
+  return `<div class="microtech-references"><span>AnsNr ${number(address.microtechAddressNumber)}</span>
+    <span>AnspNr ${contacts.join(', ') || '—'}</span></div>`;
+}
+
+function contactDetails(address, checkbox = '', system = '') {
   const contact = address.contacts?.[0];
   const name = address.contactName || (contact ? 'Ohne Namen' : address.contacts ? 'Ohne Ansprechpartner' : address.label);
   const company = address.label && address.label !== name ? address.label : '';
@@ -143,6 +150,7 @@ function contactDetails(address, checkbox = '') {
     : contact?.isDefault && !address.contactOptions && !contactRoles(address) ? '★ Standard dieser Anschrift' : '';
   return `<div class="contact-details">
     <div class="contact-person">${checkbox}<strong>${esc(name) || 'Ohne Bezeichnung'}${address.contactSuffix ? ` <small>${esc(address.contactSuffix)}</small>` : ''}</strong></div>
+    ${system === 'microtech' ? microtechReferences(address) : ''}
     ${note ? `<div class="contact-note">${esc(note)}</div>` : ''}
     ${lines.map((line, i) => line ? `<div${i === 0 ? ' class="contact-company"' : ''}>${esc(line)}</div>` : '').join('')}
   </div>`;
@@ -184,7 +192,7 @@ function defaultContactList(nr, address) {
         data-erp-nr="${esc(nr)}" data-ans-nr="${esc(ans)}" data-asp-nr="${esc(asp)}"
         data-locked="${Boolean(locked)}" aria-label="${esc(name)}, AnspNr ${esc(asp)}, Standard für Anschrift ${esc(ans)}"
         onchange="chooseStandardContact(this)">
-      <span>${esc(name)}</span><small>Nr. ${esc(asp)}</small>
+      <span>${esc(name)}</span><small>AnspNr ${asp === '' ? '—' : esc(asp)}</small>
     </label>`;
   }).join('');
   return `<section class="postal-contacts${conflict ? ' has-conflict' : ''}" aria-label="Standardansprechpartner für Anschrift ${esc(ans)}">
@@ -461,7 +469,7 @@ function comparisonAddressCard(nr, sysKey, address) {
     ${addressTransferArrows(nr, sysKey, address)}${contactNotice(address)}
     <div class="contact-content min-w-0">
       ${contactRoleBadges(address)}
-      ${contactDetails(address, checkbox)}
+      ${contactDetails(address, checkbox, sysKey)}
       ${footer}
     </div>
   </article>`;
@@ -555,7 +563,6 @@ function addressComparisonGroups(nr, sourceData = searchData) {
         suggestedLocal: contact ? suggestedByPostal.get(ansNr) : null,
         contactRequired, defaultConflict: Boolean(issue),
         contactName: [contact?.title, contact?.name].filter(Boolean).join(' '),
-        contactSuffix: duplicateName ? `(AnspNr ${aspNr})` : '',
         isShipping: ownsRoles && address.isShipping, isBilling: ownsRoles && address.isBilling,
         shippingConflict: duplicateShipping || address.roleConflicts.includes('Lieferanschrift'),
         billingConflict: duplicateBilling || address.roleConflicts.includes('Rechnungsanschrift'),
@@ -597,7 +604,8 @@ function addressComparisonGroups(nr, sourceData = searchData) {
     const local = djangoForPair(ansNr, aspNr);
     const sw = shopwareFor(local);
     if (microtech.length) local.filter(item => item.bridgeSelection).forEach(item => {
-      item.contactWarning = 'Keine passende Zuordnung in microtech.';
+      item.contactWarning = item.contactSuggestion
+        ? 'Microtech-Zuordnung noch offen.' : 'Keine passende Zuordnung in microtech.';
     });
     markUsed(local, djangoIndex, usedDjango);
     markUsed(sw, shopwareIndex, usedShopware);

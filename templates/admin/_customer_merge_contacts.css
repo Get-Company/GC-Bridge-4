@@ -128,6 +128,12 @@
   .dark .address-role-row small, .dark .address-default-hint { color: #ffdfb8; }
   .contact-details { flex: 1; padding: .9rem .15rem; color: #54677d; font-size: .8rem; line-height: 1.55; }
   .contact-person { display: flex; align-items: center; gap: .55rem; margin-bottom: .28rem; color: #182c45; }
+  .microtech-references {
+    display: flex; flex-wrap: wrap; gap: .35rem; margin: .35rem 0 .45rem;
+    color: #234465; font: 600 .8rem/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+  }
+  .microtech-references span { padding: .18rem .48rem; background: #e9f1fb; border-radius: .35rem; }
+  .dark .microtech-references span { color: #d9eaff; background: #25415d; }
   .contact-person strong { font-size: 1.1rem; font-weight: 650; line-height: 1.35; letter-spacing: -.02em; }
   .contact-person small { font-size: .75rem; white-space: nowrap; }
   .contact-company { font-size: .87rem; color: #344b63; }
@@ -156,7 +162,16 @@
     gap: .5rem;
     align-items: end;
   }
-  .microtech-number-field .contact-suggestion { grid-column: 1 / -1; }
+  .microtech-number-field .contact-suggestion {
+    grid-column: 1 / -1; color: #17588c; font: 600 .78rem/1.4 system-ui, sans-serif;
+  }
+  .contact-footer .microtech-number-field:has(.contact-suggestion:not([hidden])) input {
+    border-color: #6ba5dc; background: #eef6ff; color: #17588c;
+  }
+  .dark .microtech-number-field .contact-suggestion { color: #aad7ff; }
+  .dark .contact-footer .microtech-number-field:has(.contact-suggestion:not([hidden])) input {
+    color: #daedff; background: #193958;
+  }
   .microtech-number-field label { color: #53677c; font: 550 .75rem/1.35 system-ui, sans-serif; }
   .microtech-number-field input { display: block; min-height: 2.25rem; margin-top: .2rem; font-size: .9rem; color: #182c45; }
   .mapping-enter-hint { display: none; grid-column: 1 / -1; color: #526379; font-size: .75rem; }

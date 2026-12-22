@@ -154,6 +154,7 @@ function editMicrotechNumbers(input) {
     note.hidden = true;
   }
   markPendingMapping(input);
+  if (note.hasAttribute('data-suggested') && !field.querySelector('[data-pending]')) note.hidden = false;
   previewContactNumbers(field);
 }
 
@@ -167,7 +168,7 @@ function editableMicrotechMapping(address) {
       <label>AnsNr<input type="number" min="0" value="${esc(suggestion?.postal.ans_nr ?? address.microtechAddressNumber)}" aria-label="microtech AnsNr" autocomplete="off"></label>
       <label>AnspNr<input type="number" min="0" value="${esc(suggestion?.person.asp_nr ?? address.microtechContactNumber)}" aria-label="microtech AnspNr" autocomplete="off"></label>
       <small class="mapping-enter-hint" aria-live="polite">Enter öffnet den Zuordnungsdialog</small>
-      <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · Name stimmt überein</small>
+      <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · noch nicht gespeichert</small>
   </div></dd></div>`;
 }
 function shopwareCustomerMapping(nr, raw, status = '') {

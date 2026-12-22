@@ -53,6 +53,9 @@ for(const view of [html,before]){
   assert.ok(view.indexOf('<h3>Adressen</h3>') > view.indexOf('<h3>Konto</h3>'));
 }
 assert.equal(html.split('<small>AnsNr 7 · AnspNr 0</small>').length-1,1);
+assert.ok(html.includes('class="microtech-references"'));
+assert.ok(html.includes('<span>AnsNr 7</span>'));
+assert.ok(html.includes('<span>AnspNr 0</span>'));
 assert.doesNotMatch(html,/<(?:input|select|button)|onclick=/);
 """)
 
