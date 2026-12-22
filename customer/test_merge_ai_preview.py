@@ -21,6 +21,7 @@ class MergeAIPreviewTests(SimpleTestCase):
         self.assertIn('{% include "admin/_customer_merge_comparison.js" %}', template)
         shared=get_template("admin/_customer_merge_identifiers.js").render({})
         shared+=get_template("admin/_customer_merge_comparison.js").render({})
+        shared+=get_template("admin/_customer_merge_draft.js").render({})
         shared+=template[template.index('function renderCustomerAIRecommendations('):template.index("window.addEventListener('resize'")]
         snap=data or snapshot();proposal=proposal or plan()
         proposal['changes']=CustomerMergeAIService().compile_plan(proposal,snap)
@@ -69,7 +70,7 @@ const CustomerMergePreview=preview,selectedAddressIds=new Map();
 let customerAIDraft=null;
 const rows={dataset:{},querySelectorAll:()=>[],_aiArrowLayout:()=>assert.fail('stale arrows')};
 const document={getElementById(id){assert.equal(id,'results-rows');return rows;}};
-const renderComparisonRow=number=>renderContactGroups(number,addressComparisonGroups(number));
+const renderCustomerState=number=>renderContactGroups(number,addressComparisonGroups(number));
 renderCustomerAIRecommendations(snap,plan);
 assert.equal(rows._aiArrowLayout,null);
 assert.ok(rows.innerHTML.includes('contact-agreement'));

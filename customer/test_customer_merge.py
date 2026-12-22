@@ -257,7 +257,9 @@ class ManualAddressLinksTest(SimpleTestCase):
         self.target = Address(pk=11, api_id="a" * 32, customer=Customer(pk=5, erp_nr="45631"),
                               erp_ans_nr=1, erp_asp_nr=0, erp_asp_id=7, erp_ans_id=9)
         self.previous = {"api_id": self.target.api_id, "ans_nr": 1, "asp_nr": 0}
-        self.locked = self.enterContext(patch("customer.services.customer_merge.Address")).objects.select_for_update()
+        self.addresses = self.enterContext(patch("customer.services.customer_merge.Address")).objects
+        self.locked = self.addresses.select_for_update()
+        self.addresses.filter.return_value.exclude.return_value.exists.return_value = False
         self.locked.select_related.return_value.filter.return_value.first.return_value = self.target
         self.target.save = MagicMock()
 
@@ -266,7 +268,111 @@ class ManualAddressLinksTest(SimpleTestCase):
             self.editor, 11, value, {"ans_nr": ans, "asp_nr": asp}, self.previous, **kwargs,
         )
 
-    def test_existing_sw6_link_can_be_cleared_while_sharing_zero_pair(self):
+    @patch("customer.services.customer_merge.Customer")
+    @patch.object(CustomerIdUpdateService, "_check_manual_address_link")
+    def test_batch_checks_the_final_state_and_rejects_stale_and_duplicate_keys(self, check, customers):
+        customer = customers.objects.select_for_update.return_value.filter.return_value.first.return_value
+        other = Address(pk=12, customer=self.target.customer, api_id="b" * 32, erp_ans_nr=0, erp_asp_nr=0)
+        other.save = MagicMock()
+        customer.addresses.select_for_update.return_value = [self.target, other]
+        other_before = {"api_id": other.api_id, "ans_nr": 0, "asp_nr": 0}
+        first = {"address_id": 11, "previous": self.previous, **other_before}
+        second = {"address_id": 12, "previous": other_before, **self.previous}
+
+        def save(changes):
+            return self.editor.save_address_link_batch.__wrapped__(self.editor, 5, changes)
+
+        for changes, error in (
+            ([first], "AnsNr 0"),
+            ([first, {**second, "api_id": other.api_id}], "mehrfach"),
+            ([first, {**second, "previous": {}}], "geändert"),
+            ([first, {**second, "address_id": 77}], "fehlt"),
+            ([first, {**second, "asp_nr": -1}], "Ungültige"),
+        ):
+            with self.assertRaisesRegex(ValueError, error):
+                save(changes)
+        customer.addresses.filter.assert_not_called()
+        self.target.save.assert_not_called()
+        check.assert_not_called()
+        save([first, second])
+        self.assertEqual(self.target.api_id, "b" * 32)
+        self.assertEqual(self.target.erp_ans_nr, 0)
+        self.assertEqual(other.api_id, "a" * 32)
+        self.assertEqual(other.erp_ans_nr, 1)
+        self.assertEqual(check.call_args_list, [call(12, "a" * 32), call(11, "b" * 32)])
+
+    @patch("django.contrib.admin.models.LogEntry.objects.log_actions")
+    @patch("customer.services.customer_merge.Customer")
+    @patch.object(CustomerSyncDirectionService, "set_address_default")
+    def test_both_roles_use_one_reviewed_pair_and_recheck_contact(self, sync, customers, log):
+        customer = customers.objects.select_for_update.return_value.filter.return_value.first.return_value
+        customer.addresses.select_for_update.return_value = [self.target]
+        service = CustomerSyncDirectionService()
+        selection = {"address_id": 11, **self.previous, "defaults": [0]}
+        targets = {"shipping": selection, "billing": dict(selection, asp_nr=3)}
+        save = service.save_default_selection.__wrapped__
+        with self.assertRaisesRegex(ValueError, "geändert"):
+            save(service, erp_nr="45631", targets=targets, user_id=1)
+        sync.assert_not_called()
+        targets["billing"] = selection
+        save(service, erp_nr="45631", targets=targets, user_id=1)
+        sync.assert_called_once_with(erp_nr="45631", django_address_id=11, role="shipping",
+                                     expected_defaults=[0], paired=selection)
+        log.assert_called_once()
+
+    @patch("customer.services.customer_upsert_microtech.CustomerUpsertMicrotechService._build_customer_input",
+           return_value={"taxCategory": 1})
+    @patch("microtech.services.microtech_connection")
+    @patch("shopware.services.CustomerService")
+    @patch("customer.services.customer_merge.transaction.atomic")
+    @patch("customer.services.customer_merge.Customer")
+    def test_explicit_pair_replaces_both_old_defaults_with_one_shopware_call(
+        self, customers, atomic, shopware, connection, _build,
+    ):
+        from customer.test_customer_upsert_microtech import _FakeMicrotechClient
+
+        customer = customers.objects.select_for_update.return_value.filter.return_value.first.return_value
+        customer.erp_nr, customer.api_id = "45631", "c" * 32
+        shipping = MagicMock(pk=11, api_id="a" * 32, customer=customer, erp_ans_nr=0, erp_asp_nr=0)
+        billing = MagicMock(pk=12, api_id="b" * 32, customer=customer, erp_ans_nr=1, erp_asp_nr=0)
+        customer.addresses.filter.return_value.first.return_value = billing
+        self.addresses.select_related.return_value.filter.return_value.first.return_value = shipping
+        sw = shopware.return_value
+        sw.get_by_customer_number.return_value = {"data": [{
+            "id": customer.api_id, "customerNumber": customer.erp_nr,
+            "addresses": [{"id": a.api_id} for a in (shipping, billing)],
+            "defaultShippingAddressId": billing.api_id, "defaultBillingAddressId": shipping.api_id,
+        }]}
+        client = _FakeMicrotechClient()
+        client.customer = {
+            "customerNumber": "45631", "defaultShippingAddressNumber": 1, "defaultBillingAddressNumber": 0,
+            "addresses": [{"addressSubNumber": sub, "isDefaultShipping": sub == 1, "isDefaultBilling": sub == 0,
+                           "contacts": [{"contactNumber": 0, "isDefault": True}]} for sub in (0, 1)],
+        }
+        connection.return_value.__enter__.return_value = client
+        sync = CustomerSyncDirectionService()
+        kwargs = dict(erp_nr="45631", django_address_id=11, role="shipping", expected_defaults=[0])
+        with self.assertRaisesRegex(ValueError, "zweite Standardkontakt"):
+            sync.set_address_default(**kwargs, paired={"address_id": 12, "defaults": [1]})
+        sw.update_customer.assert_not_called()
+        self.assertFalse(client.update_customer_calls)
+        sync.set_address_default(**kwargs, paired={"address_id": 12, "defaults": [0]})
+        sw.update_customer.assert_called_once_with(customer.api_id, {
+            "defaultShippingAddressId": shipping.api_id, "defaultBillingAddressId": billing.api_id,
+        })
+        self.assertEqual(client.customer["defaultShippingAddressNumber"], 0)
+        self.assertEqual(client.customer["defaultBillingAddressNumber"], 1)
+        customer.addresses.filter.return_value.update.assert_has_calls([call(is_shipping=True), call(is_invoice=True)])
+
+    def test_same_postal_is_rejected_even_with_different_contact(self):
+        self.addresses.filter.return_value.exclude.return_value.exists.return_value = True
+        for asp in (0, 1, None):
+            with self.assertRaisesRegex(ValueError, "AnsNr 0 ist bereits zugeordnet"):
+                self.save_links("a" * 32, 0, asp)
+        self.addresses.filter.assert_called_with(customer=self.target.customer, erp_ans_nr=0)
+        self.target.save.assert_not_called()
+
+    def test_existing_sw6_link_can_be_cleared_with_zero_pair(self):
         self.save_links("", 0, 0)
         self.assertEqual((self.target.api_id, self.target.erp_ans_nr, self.target.erp_asp_nr), ("", 0, 0))
         self.assertIsNone(self.target.erp_asp_id)
@@ -2025,6 +2131,7 @@ class CustomerMergeDjangoMutationViewTest(SimpleTestCase):
     def test_mapping_an_extra_address_keeps_optional_default_unchanged(self, addresses, connection):
         local = addresses.objects.select_related.return_value.select_for_update.return_value.filter.return_value.first.return_value
         local.customer.erp_nr = "10001"
+        addresses.objects.filter.return_value.exclude.return_value.exists.return_value = False
         local.is_shipping = local.is_invoice = False
         local.erp_ans_nr = local.erp_asp_nr = None
         local.first_name, local.last_name = "Ada", ""
@@ -2303,11 +2410,8 @@ class ShopwareMergeBrowserStateTest(SimpleTestCase):
         self.assertNotIn('id="search-shopware-address-id"', template)
 
     def test_microtech_mapping_reads_the_microtech_field(self):
-        template = (Path(__file__).resolve().parents[1] / "templates/admin/_customer_merge_assignment.js").read_text()
-        function = template.split("async function updateMicrotechAddressMapping(input)", 1)[1].split(
-            "async function chooseStandardContact", 1
-        )[0]
-        self.assertIn("input.closest('.microtech-number-field')", function)
+        template = (Path(__file__).resolve().parents[1] / "templates/admin/_customer_merge_draft.js").read_text()
+        self.assertIn("card.querySelectorAll('.microtech-number-field input')", template)
 
     def test_row_refetch_reloads_microtech_instead_of_leaving_its_loader_pending(self):
         template = (Path(__file__).resolve().parents[1] / "templates/admin/customer_merge.html").read_text()
@@ -2352,6 +2456,7 @@ async function loadCells(numbers, systems) {{ loaded = {{numbers, systems}}; }}
         comparison = get_template("admin/_customer_merge_comparison.js").render({})
         identifiers = get_template("admin/_customer_merge_identifiers.js").render({})
         assignment = get_template("admin/_customer_merge_assignment.js").render({})
+        assignment += get_template("admin/_customer_merge_draft.js").render({})
         renderer = "function renderRows(" + template.split("function renderRows(", 1)[1].split("function renderToggle(", 1)[0]
         address_controls = "function renderRowCells(" + template.split("function renderRowCells(", 1)[1].split("/* ── Merge section", 1)[0]
         script = identifiers + assignment + comparison + renderer + address_controls + "const swMergeStorageKey =" + template.split("const swMergeStorageKey =", 1)[1].split("</script>", 1)[0]
@@ -2375,6 +2480,7 @@ let searchData = {};
 const element = id => {
   if (!elements.has(id)) elements.set(id, {
     value: '', innerHTML: '', disabled: false, open: false, hidden: false, listeners: {},
+    setAttribute() {}, removeAttribute() {},
     addEventListener(name, handler) { this.listeners[name] = handler; },
     showModal() { this.open = true; },
     close() { this.open = false; this.listeners.close?.(); },
@@ -2431,27 +2537,32 @@ vm.runInNewContext(script + '\n(async () => {' + assertions + '\n})().catch(erro
         result = subprocess.run([shutil.which("node"), "-"], input=harness, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_shared_microtech_pair_keeps_both_shopware_default_rows(self):
+    def test_one_microtech_postal_per_row_even_with_conflicting_bridge_links(self):
         self.run_js(r'''
 const nr = '45631', id = 'a'.repeat(32);
 const roles = [{is_shipping:true}, {is_invoice:true}];
 const addresses = roles.map((role, i) => ({...role,id:String(i+1).repeat(32),firstName:'Ada'}));
-const locals = addresses.map((a,i) => ({...roles[i],id:i+1,api_id:a.id,first_name:'Ada',erp_ans_nr:0,erp_asp_nr:0}));
+const locals = addresses.map((a,i) => ({...roles[i],id:i+1,api_id:a.id,first_name:'Ada',erp_ans_nr:0,erp_asp_nr:i}));
 searchData[nr] = {
   shopware:{id,addresses}, django:{api_id:id,addresses:locals},
   microtech:{erp_nr:nr,addresses:[{ans_nr:0,is_shipping:true,is_invoice:true,
-    contacts:[{asp_nr:0,first_name:'Ada',is_default:true}]}]},
+    contacts:[{asp_nr:0,first_name:'Ada',is_default:true},{asp_nr:1,first_name:'Eva'}]}]},
 };
 const groups = addressComparisonGroups(nr);
-assert.equal(groups.length,2);
-assert.ok(groups.every(g=>g.agreement && g.django.length===1 && g.microtech[0].deleteProtected));
-assert.deepEqual(groups.map(synchronizedAddressDefaults),[
-  {shipping:true,billing:false},{shipping:false,billing:true}
-]);
-locals[1].is_invoice=false;
-const billing = addressComparisonGroups(nr).find(g=>g.django[0].id===2);
-assert.ok(!billing.agreement);
-assert.match(defaultAddressControls(nr,billing), /data-role="billing" data-local-only="true"/);
+assert.equal(groups.length,1);
+assert.equal(groups[0].django.length,2);
+assert.equal(groups[0].shopware.length,2);
+assert.equal(groups[0].microtech.length,1);
+assert.ok(groups[0].microtech[0].deleteProtected);
+assert.match(renderContactGroups(nr,groups),/doppelte Zuordnung lösen/);
+locals[1].erp_ans_nr=1;
+locals[1].erp_asp_nr=0;
+const split = addressComparisonGroups(nr);
+assert.equal(split.length,2);
+assert.equal(split.flatMap(g=>g.microtech).length,1);
+assert.equal(split[1].shopware[0].id,addresses[1].id);
+assert.doesNotMatch(defaultAddressControls(nr,split[0]).match(/<button[^>]+data-role="billing"[^>]+>/)[0],/disabled/);
+assert.equal(networkCalls.length,0);
 ''')
 
     def test_shopware_id_is_plain_selectable_text(self):
@@ -2497,6 +2608,10 @@ for (const [action, source, target, id, endpoint] of [
   assert.equal(networkCalls.length, before);
   button.isConnected = true;
   await copy();
+  assert.equal(networkCalls.length,before);
+  assert.equal(Object.values(customerDraft(nr).copies)[0].endpoint,endpoint);
+  confirmCustomerDraft = async ()=>'save';
+  await saveCustomerDraft(nr);
   assert.equal(networkCalls.length, before + 1);
   assert.equal(getRefreshCount(), before + 1);
   assert.equal(networkCalls[before].url, '/admin/customer-merge/api/' + endpoint + '/');
@@ -2513,24 +2628,15 @@ const postal = {ans_nr:0, is_shipping:true, contacts:[
 ]};
 const local = {id:11,erp_ans_nr:0,erp_asp_nr:1,first_name:'Eva',is_shipping:true};
 searchData = {[nr]:{django:{addresses:[local]},microtech:{erp_nr:nr,addresses:[postal]}}};
-const matrix = {querySelectorAll: selector => selector === '.microtech-number-field' ? [field] : []};
-const field = {dataset:{addressId:'11'}};
-const control = {dataset:{erpNr:nr,ansNr:'0',aspNr:'0'},closest:selector=>selector==='.comparison-matrix'?matrix:{dataset:{erpNr:nr}}};
-let selection = null;
-selectBridgeContact = (target,ans,asp) => {assert.equal(target,field); selection = [ans,asp];};
-reviewAssignment = async review => {
-  assert.equal(review.choices.length,1);
-  assert.equal(review.choices[review.selected].person.first_name,'Ada');
-  assert.match(review.note,/AnsNr 0 und AnspNr 0/);
-  return review.choices[review.selected];
-};
-setNextResponse(async () => ({ok:true,json:async()=>({})}));
-await chooseStandardContact(control);
-assert.deepEqual(selection,['0','0']);
-await confirmMicrotechMapping(control,11,'0','0','',true);
-assert.equal(networkCalls.length,2);
-assert.deepEqual(networkCalls[0].body,networkCalls[1].body);
-const body = networkCalls[0].body;
+const control = {dataset:{erpNr:nr,ansNr:'0',aspNr:'0'}};
+stageContact(control);
+assert.equal(networkCalls.length,0);
+assert.equal(projectedCustomer(nr).django.addresses[0].erp_asp_nr,0);
+assert.equal(projectedCustomer(nr).microtech.addresses[0].contacts[1].is_default,true);
+const steps = buildDraftPlan(nr).steps;
+assert.equal(steps[0].body.action,'save_address_link_batch');
+assert.equal(steps[0].body.changes[0].asp_nr,0);
+const body = steps[1].body;
 assert.equal(body.action,'update_microtech_address_mapping');
 assert.equal(body.address_id,11);
 assert.equal(body.ans_nr,0);
@@ -2541,22 +2647,25 @@ assert.equal(local.erp_asp_nr,1);
 assert.equal(postal.contacts[1].is_default,false);
 ''')
 
-    def test_contact_dialog_suggests_only_unique_default_and_preserves_empty_inventory(self):
+    def test_one_save_per_customer_and_discard_without_requests(self):
         self.run_js(r'''
-const postal = {ans_nr:0, contacts:[], is_shipping:true, is_invoice:true};
-const empty = microtechReviewOptions(postal, {}, '', '');
-assert.equal(empty.choices[0].person, null);
-assert.deepEqual(postal.contacts, []);
-const old = {asp_nr:0, is_default:true, first_name:'Eva'};
-const chosen = {asp_nr:1, is_default:false, first_name:'Ada'};
-postal.contacts.push(chosen,old);
-const dialog = microtechReviewOptions(postal, {}, '1', '');
-assert.equal(dialog.choices[dialog.selected].person, old);
-assert.match(dialog.choices[dialog.selected].tag, /Empfohlen/);
-assert.equal(dialog.choices[1].person, chosen);
-assert.match(dialog.explain(dialog.choices[1]).label, /Ada als Standardkontakt wählen/);
-chosen.is_default = true;
-assert.equal(microtechReviewOptions(postal, {}, '1', '').selected, -1);
+const nr='10001', other='10002';
+const local={id:7,api_id:'a'.repeat(32),erp_ans_nr:0,erp_asp_nr:0};
+searchData[nr]={django:{id:5,addresses:[local,{...local,id:8,api_id:'b'.repeat(32),erp_ans_nr:1}]}};
+const html=renderComparisonRow(nr);
+assert.equal((html.match(/>Alles speichern<\/button>/g)||[]).length,2);
+assert.doesNotMatch(html,/Zuordnung speichern|Markierte löschen|>Speichern</);
+setDraftLink(nr,local,{...linkValues(local),api_id:'b'.repeat(32)});
+assert.throws(()=>buildDraftPlan(nr),/bereits vergeben/);
+setDraftLink(nr,searchData[nr].django.addresses[1],{api_id:local.api_id,ans_nr:1,asp_nr:0});
+assert.equal(buildDraftPlan(nr).steps[0].body.changes.length,2);
+customerDraft(other).account.name={field:'name',system:'django',value:'Eva'};
+confirmCustomerDraft=async ()=>'discard';
+await saveCustomerDraft(nr);
+assert.equal(hasMergeEdits(nr),false);
+assert.equal(hasMergeEdits(other),true);
+assert.equal(networkCalls.length,0);
+assert.equal(local.api_id,'a'.repeat(32));
 ''')
 
     def test_sole_matching_contact_is_suggested_without_refilling_empty_fields(self):
@@ -2577,22 +2686,14 @@ const remote = groups.flatMap(group => group.microtech).find(a => a.suggestedLoc
 const card = comparisonAddressCard(nr, 'microtech', remote);
 assert.match(card, /postal-person-check/);
 assert.doesNotMatch(card, /<select|Zugeordnete Bridge-Adresse|Kontaktzuordnung prüfen/);
-const button = {closest:()=>({dataset:{erpNr:nr}})};
-let reviewed;
-reviewAssignment = async options => {reviewed = options; return null;};
-renderRowCells = () => {};
-await confirmMicrotechMapping(button,8,0,'');
-assert.equal(reviewed.choices[reviewed.selected].person,person);
-assert.match(reviewed.choices[reviewed.selected].tag,/Empfohlen/);
+stageContact({dataset:{erpNr:nr,ansNr:'0',aspNr:'0'}});
 assert.equal(JSON.stringify(data),original);
 assert.equal(networkCalls.length,0);
-reviewAssignment = async options => options.choices[options.selected];
-setNextResponse(async () => ({ok:true,json:async()=>({})}));
-await confirmMicrotechMapping(button,8,0,'');
-assert.equal(networkCalls.length,1);
-assert.equal(networkCalls[0].body.asp_nr,0);
-assert.equal(networkCalls[0].body.confirmation.previous.ans_nr,null);
-assert.equal(networkCalls[0].body.confirmation.previous.asp_nr,null);
+const change=buildDraftPlan(nr).steps[0].body.changes[0];
+assert.equal(change.asp_nr,0);
+assert.equal(change.ans_nr,0);
+assert.equal(change.previous.ans_nr,null);
+assert.equal(change.previous.asp_nr,null);
 ''')
 
     def test_sole_contact_suggestion_requires_unambiguous_name_and_postal_record(self):
@@ -2622,20 +2723,19 @@ local.erp_ans_nr=null;assert.equal(candidate(),null);
 assert.equal(networkCalls.length,0);
 ''')
 
-    def test_change_of_ans_nr_suggests_actual_shipping_contact_and_keeps_billing_separate(self):
+    def test_failed_registration_prevents_pending_deletions(self):
         self.run_js(r'''
-const old = {ans_nr:0, is_shipping:true, contacts:[{asp_nr:2, first_name:'Eva', is_default:true}]};
-const billing = {ans_nr:1, is_invoice:true, contacts:[{asp_nr:0, first_name:'Ute', is_default:true}]};
-const next = {ans_nr:3, contacts:[{asp_nr:0, first_name:'Ada', is_default:true}]};
-const local = {is_shipping:true, erp_ans_nr:0, erp_asp_nr:2, first_name:'Eva'};
-const addresses = [old,billing,next];
-const dialog = microtechReviewOptions(next, local, '0', '', addresses);
-assert.equal(dialog.choices.length, 2);
-assert.equal(dialog.choices[dialog.selected].owner, old);
-assert.equal(dialog.choices[dialog.selected].person.first_name, 'Eva');
-assert.equal(dialog.choices[1].owner, next);
-assert.match(dialog.explain(dialog.choices[1]).impact, /Anschrift 3 wird Standard für Lieferung/);
-assert.deepEqual(currentRoleAddresses(local,addresses), {is_shipping:[[0,[2]]]});
+const nr='10001';
+const local={id:11,api_id:'a'.repeat(32),erp_ans_nr:0,erp_asp_nr:0};
+searchData[nr]={django:{id:5,addresses:[local,{id:12}]}};
+setDraftLink(nr,local,{...linkValues(local),asp_nr:1});
+addressSelection(nr,'django').add('12');
+confirmCustomerDraft=async (key,hasDeletes)=>{assert.equal(hasDeletes,true);return 'save';};
+setNextResponse(async()=>({ok:false,json:async()=>({error:'Zuordnung geändert'})}));
+await assert.rejects(saveCustomerDraft(nr),/Zuordnung geändert/);
+assert.equal(networkCalls.length,1);
+assert.equal(hasMergeEdits(nr),true);
+assert.equal(savingCustomers.size,0);
 ''')
 
     def test_shopware_fields_block_swaps_and_respect_the_selected_address_id(self):
@@ -2671,21 +2771,10 @@ local.api_id = chosen;
 const field = editableShopwareMapping('SW6-Adress-ID',chosen,'update_shopware_address_id','address_id',5,'10');
 assert.match(field,/id-match/);
 assert.doesNotMatch(field,/id-mismatch/);
-await confirmShopwareId('10',button,true,5,chosen,'');
-assert.match(status.textContent,/bereits gespeichert/);
-assert.equal(networkCalls.length,0);
-checkShopwareId(input);
-assert.equal(status.textContent,'');
 local.api_id = '';
-reviewAssignment = async review => {
-  assert.deepEqual(review.choices.map(c=>c.id),[chosen]);
-  return review.choices[review.selected];
-};
-renderMergeSection = () => {};
-setNextResponse(async()=>({ok:true,json:async()=>({})}));
-await confirmShopwareId('10',button,true,5,chosen,sw.addresses[0].id);
-assert.equal(networkCalls.length,1);
-assert.equal(networkCalls[0].body.value,chosen);
+setDraftLink('10',local,{...linkValues(local),api_id:chosen});
+assert.equal(buildDraftPlan('10').steps[0].body.changes[0].api_id,chosen);
+assert.equal(networkCalls.length,0);
 ''')
 
     def test_timeout_keeps_durable_operation_and_retry_uses_same_id(self):
@@ -2824,7 +2913,7 @@ const normalized = normalize(raw, 'django');
 const customerHtml = customerIdentifiers('10001', 'django', raw, normalized);
 const bridgeNameHtml = editableBridgeCustomerName('10001', raw, normalized);
 for (const value of ['AdrNr', '10001', 'SW6-Kunden-ID', raw.api_id, 'update_shopware_id']) assert.ok(customerHtml.includes(value), value);
-for (const value of ['Name GC-Bridge', raw.name, 'updateBridgeCustomerName']) assert.ok(bridgeNameHtml.includes(value), value);
+for (const value of ['Name GC-Bridge', raw.name, 'data-customer-id']) assert.ok(bridgeNameHtml.includes(value), value);
 assert.ok(customerHtml.includes('GC-Bridge-Kunde löschen'));
 assert.ok(customerHtml.includes('deleteDjangoCustomer'));
 assert.ok(customerHtml.includes('shopware-id-field'));
@@ -2953,8 +3042,8 @@ assert.match(render(), /Microtech liefert die zugeordnete Anschrift/);
 assert.match(checks()[0], /data-local-only="true"/);
 assert.doesNotMatch(checks()[0], /disabled/);
 row.microtech.addresses[0].is_shipping = false;
-assert.match(render(), /Zuerst die SW6-Rechnungsadresse mit einer vorhandenen Microtech-Anschrift/);
-assert.match(checks()[0], /disabled/);
+// The operator may select both roles before the batch is checked.
+assert.doesNotMatch(checks()[0], /disabled/);
 assert.doesNotMatch(checks()[1], /disabled/);
 row.microtech.addresses.push({ans_nr:1, contacts:[{asp_nr:0, is_default:true}]});
 assert.doesNotMatch(checks()[0], /disabled/);
@@ -2967,8 +3056,10 @@ setNextResponse(async () => ({ok:true, json:async () => ({success:true})}));
 row.microtech.addresses[0].is_shipping = true;
 const button = {dataset:{role:'shipping', localOnly:'true'}, closest:sel =>
   sel === '.address-role-row' ? {dataset:{erpNr:'10001',addressId:'11'}} : null};
-await selectAddressRole(button);
-assert.match(review.note, /Nur die Markierung in der Bridge/);
+stageAddressRole(button);
+assert.equal(networkCalls.length,0);
+confirmCustomerDraft=async ()=>'save';
+await saveCustomerDraft('10001');
 assert.equal(networkCalls.length, 1);
 assert.equal(networkCalls[0].body.role, 'bridge');
 assert.deepEqual([...networkCalls[0].body.confirmation.roles], ['shipping']);
@@ -3068,25 +3159,19 @@ const html = render();
 assert.match(html, /<small data-saved="Optional">Optional<\/small>/);
 assert.doesNotMatch(html, /Kein Standard|contact-warning|has-conflict/);
 assert.equal((html.match(/postal-person-check/g)||[]).length,2);
-assert.ok(html.indexOf('postal-person-check') < html.indexOf('Weitere microtech-Kontakte'));
-const optional = microtechReviewOptions(postal, {}, '', '');
-assert.equal(optional.warning, false);
-assert.ok(optional.choices.some(item => item.person === null));
+assert.equal((html.match(/data-system="microtech"/g)||[]).length,1);
 postal.contacts[1].is_default = true;
-const other = microtechReviewOptions(postal, {}, '0', '');
-assert.equal(other.choices[other.selected].person,postal.contacts[0]);
-assert.equal(other.explain(other.choices[other.selected]).label,'Zuordnung bestätigen');
-assert.match(other.note,/unverändert/);
+stageContact({dataset:{erpNr:'10001',ansNr:'3',aspNr:'1'}});
+assert.equal(buildDraftPlan('10001').steps[0].body.confirmation.clear,true);
+clearCustomerDraft('10001');
 assert.match(render(), /Optionalen Standard entfernen/);
 postal.contacts[1].is_default = false;
 for (const role of ['is_shipping','is_invoice']) {
   postal[role] = true;
   assert.match(render(), /Kein Standard gesetzt/);
   assert.match(render(), /<small data-saved="Erforderlich">Erforderlich<\/small>/);
-  assert.ok(!microtechReviewOptions(postal, {}, '', '').choices.some(item => item.person === null));
   postal[role] = false;
 }
-assert.match(microtechReviewOptions(postal, {}, '0', 'shipping').title, /Lieferadresse festlegen/);
 ''')
 
     def test_actual_default_contact_and_bridge_selection_are_visible_per_address(self):
@@ -3107,7 +3192,7 @@ let groups = addressComparisonGroups('10001');
 const card = (i, system) => comparisonAddressCard('10001', system, groups[i][system][0]);
 const standardCount = (i, system) => (card(i, system).match(/contact-role active/g)||[]).length;
 assert.equal(standardCount(0, 'django'), 2);
-assert.equal(standardCount(0, 'microtech'), 0);
+assert.equal(standardCount(0, 'microtech'), 2);
 assert.ok(card(0, 'microtech').includes('In microtech ist Grace Standard'));
 assert.ok(card(0, 'microtech').indexOf('contact-warning') < card(0, 'microtech').indexOf('contact-person'));
 const list = card(0, 'microtech').split('<section class="postal-contacts"')[1].split('</section>')[0];
@@ -3115,38 +3200,31 @@ assert.equal((list.match(/postal-person-check/g)||[]).length, 2);
 assert.match(list, /checked\s+data-erp-nr="10001" data-ans-nr="0" data-asp-nr="2"/);
 assert.ok(list.includes('In der Bridge übernehmen'));
 assert.ok(list.indexOf('Grace') < list.indexOf('Ada'));
-assert.equal(standardCount(1, 'microtech'), 2);
-assert.ok(card(1, 'microtech').includes('In der Bridge ist Ada gewählt'));
-assert.ok(!card(1, 'microtech').includes('postal-person-check'));
-assert.match(card(2, 'microtech'), /checked\s+data-erp-nr="10001" data-ans-nr="1" data-asp-nr="0"/);
+assert.equal(groups.length,2);
+assert.match(card(1, 'microtech'), /checked\s+data-erp-nr="10001" data-ans-nr="1" data-asp-nr="0"/);
 assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
 assert.ok(!renderComparisonRow('10001').includes('>Standard-Ansprechpartner<'));
 const contacts = searchData['10001'].microtech.addresses[0].contacts;
 contacts[1].first_name = 'Ada';
 groups = addressComparisonGroups('10001');
 assert.ok(card(0, 'django').includes('In microtech ist Ada (AnspNr 2) Standard'));
-assert.ok(card(1, 'microtech').includes('In der Bridge ist Ada (AnspNr 1) gewählt'));
 for (const system of ['shopware','django']) assert.ok(card(0, system).includes('<small>(AnspNr 1)</small>'));
 assert.match(card(0, 'microtech'), /<span>AnsNr 0<\/span>\s*<span>AnspNr 1<\/span>/);
-assert.match(card(1, 'microtech'), /<span>AnsNr 0<\/span>\s*<span>AnspNr 2<\/span>/);
+assert.ok(card(0, 'microtech').includes('AnspNr 2'));
 contacts[1].first_name = 'Grace';
 contacts[0].is_default = true;
 groups = addressComparisonGroups('10001');
 assert.ok(card(0, 'microtech').includes('Mehrere Standards in microtech'));
-assert.ok(card(1, 'microtech').includes('contact-conflict'));
-assert.equal(standardCount(0, 'microtech'), 2);
-assert.equal(standardCount(1, 'microtech'), 2);
 assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
 contacts[0].is_default = contacts[1].is_default = false;
 groups = addressComparisonGroups('10001');
-assert.ok(card(1, 'microtech').includes('Kein Standard in microtech'));
-assert.equal(standardCount(0, 'microtech'), 0);
-assert.equal(standardCount(1, 'microtech'), 0);
+assert.ok(card(0, 'microtech').includes('Kein Standard in microtech'));
+assert.equal(standardCount(0, 'microtech'), 2);
 contacts[0].is_default = true;
 groups = addressComparisonGroups('10001');
 assert.ok(!card(0, 'microtech').includes('contact-warning'));
 assert.ok(renderComparisonRow('10001').includes('contact-agreement'));
-assert.ok(renderComparisonRow('10001').includes('Weitere microtech-Kontakte (1)'));
+assert.equal(groups.length,2);
 ''')
 
     def test_address_comparison_groups_microtech_contacts_with_their_bridge_mapping(self):
@@ -3173,17 +3251,13 @@ searchData = {
   },
 };
 const groups = addressComparisonGroups('10001');
-assert.equal(groups.length, 3);
+assert.equal(groups.length, 2);
 assert.equal(groups[0].detail, 'AnsNr 0 · AnspNr 0');
 assert.equal(groups[0].shopware[0].id, 'sw-billing');
 assert.equal(groups[0].django[0].id, 11);
 assert.equal(groups[0].microtech[0].contacts.length, 1);
 assert.equal(groups[1].detail, 'AnsNr 1 · AnspNr 0');
 assert.equal(groups[1].django[0].id, 12);
-assert.equal(groups[2].detail, 'AnsNr 0 · AnspNr 1');
-assert.equal(groups[2].django.length, 0);
-assert.equal(groups[2].microtech[0].contacts[0].name, 'Max Mustermann');
-assert.ok(isSecondaryContactGroup(groups[2]));
 const microtechHtml = comparisonAddressCard('10001', 'microtech', groups[0].microtech[0]);
 assert.ok(!microtechHtml.includes('addr-cb-'));
 assert.ok(microtechHtml.includes('data-asp-nr="0"'));
@@ -3200,15 +3274,13 @@ assert.match(microtechHtml, /<span>AnsNr 0<\/span>\s*<span>AnspNr 0<\/span>/);
 assert.match(microtechReferences({microtechAddressNumber:7,contacts:[]}), /AnsNr 7.*AnspNr —/s);
 assert.equal(microtechHtml.includes('Zuordnungen &amp; Kennungen'), false);
 assert.equal(microtechHtml.includes('<details'), false);
-const secondMicrotechHtml = comparisonAddressCard('10001', 'microtech', groups[2].microtech[0]);
-assert.ok(secondMicrotechHtml.includes('Max Mustermann'));
 const shopwareHtml = comparisonAddressCard('10001', 'shopware', groups[0].shopware[0]);
 assert.ok(shopwareHtml.includes('comparison-address-copy'));
 assert.ok(shopwareHtml.includes('from-shopware'));
 assert.ok(shopwareHtml.includes('arrow_forward'));
 const comparisonHtml = renderComparisonRow('10001');
 assert.ok(comparisonHtml.includes('comparison-matrix'));
-assert.equal((comparisonHtml.match(/comparison-address-cell/g) || []).length, 9);
+assert.equal((comparisonHtml.match(/comparison-address-cell/g) || []).length, 6);
 assert.ok(!comparisonHtml.includes('Stammdaten'));
 const account = comparisonHtml.indexOf('<h3>Konto</h3>');
 const addresses = comparisonHtml.indexOf('<h3>Adressen</h3>');
@@ -3268,10 +3340,10 @@ searchData = {'10001': {
   }))}]},
 }};
 const html = renderComparisonRow('10001');
-assert.ok(html.indexOf('data-contact-id="54"') < html.indexOf('data-contact-id="53"'));
-assert.ok(html.indexOf('data-contact-id="53"') < html.indexOf('Weitere microtech-Kontakte'));
+assert.ok(html.includes('data-contact-id="54"'));
+assert.ok(html.includes('data-asp-nr="53"'));
 assert.ok(html.includes('In microtech ist Grace Standard'));
-assert.ok(html.includes('Weitere 5 von 5 Adresszuordnungen anzeigen'));
+assert.equal(addressComparisonGroups('10001').length,1);
 assert.equal((html.match(/postal-person-check/g)||[]).length, 55);
 searchData['10001'].django.addresses = [];
 searchData['10001'].microtech.addresses[0].is_shipping = false;
@@ -3317,13 +3389,14 @@ assert.ok(!html.includes('Alle Nebenadressen markieren'));
 assert.equal(addressSelection(nr,'django').size,0);
 assert.equal(addressSelection(nr,'shopware').size,0);
 addressSelection(nr,'django').add('11');
-await assert.rejects(deleteSelectedAddresses(nr, 'addr-group-60041-django', 'django'),/Standardadresse/);
+assert.throws(()=>buildDraftPlan(nr),/geschützt/);
 assert.equal(networkCalls.length,0);
 assert.equal(getConfirmCount(),0);
 row.microtech.addresses[2].is_shipping = false;
 toggleAllAddr({checked:true},nr,'django');
 setNextResponse(async () => ({ok:true,json:async()=>({deleted:1})}));
-await deleteSelectedAddresses(nr, 'addr-group-60041-django', 'django');
+confirmCustomerDraft=async ()=>'save';
+await saveCustomerDraft(nr);
 assert.equal(networkCalls.length,1);
 assert.deepEqual([...networkCalls[0].body.address_ids],[13]);
 ''')

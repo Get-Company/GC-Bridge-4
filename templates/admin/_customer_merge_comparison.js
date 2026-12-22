@@ -183,19 +183,19 @@ function defaultContactList(nr, address) {
     const name = person.name || 'Ohne Namen';
     const needsLink = targets.length && !targets.some(a =>
       String(a.erp_ans_nr ?? '') === String(ans) && String(a.erp_asp_nr ?? '') === String(asp));
-    const locked = ((required || address.roleConflicts.length) && active && !conflict && !needsLink)
+    const locked = (!mergeDrafts.get(nr)?.contacts[ans] && (required || address.roleConflicts.length) && active && !conflict && !needsLink)
       || ans === '' || asp === '' || isRowLoading(nr);
-    const title = !active || conflict ? 'Als einzigen Standard dieser Anschrift wählen'
+    const title = active && mergeDrafts.get(nr)?.contacts[ans] ? 'Änderung zurücknehmen' : !active || conflict ? 'Als einzigen Standard dieser Anschrift wählen'
       : locked ? 'Aktueller Standard dieser Anschrift' : needsLink ? 'In der Bridge übernehmen' : 'Optionalen Standard entfernen';
     return `<label class="postal-person${active ? ' is-default' : ''}" title="${title}">
       <input type="checkbox" class="postal-person-check" ${active ? 'checked' : ''} ${locked ? 'disabled' : ''}
         data-erp-nr="${esc(nr)}" data-ans-nr="${esc(ans)}" data-asp-nr="${esc(asp)}"
         data-locked="${Boolean(locked)}" aria-label="${esc(name)}, AnspNr ${esc(asp)}, Standard für Anschrift ${esc(ans)}"
-        onchange="chooseStandardContact(this)">
+        onchange="stageContact(this)">
       <span>${esc(name)}</span><small>AnspNr ${asp === '' ? '—' : esc(asp)}</small>
     </label>`;
   }).join('');
-  return `<section class="postal-contacts${conflict ? ' has-conflict' : ''}" aria-label="Standardansprechpartner für Anschrift ${esc(ans)}">
+  return `<section class="postal-contacts${conflict ? ' has-conflict' : ''}" data-staged="${Boolean(mergeDrafts.get(nr)?.contacts[ans])}" aria-label="Standardansprechpartner für Anschrift ${esc(ans)}">
     <div class="postal-heading"><strong>Standardansprechpartner</strong><small data-saved="${status}">${status}</small></div>
     ${conflict ? `<p>${count ? 'Mehrere Kontakte markiert.' : 'Kein Standard gesetzt.'} Bitte eine Person wählen.</p>` : ''}
     <div class="postal-people">${choices}</div>
@@ -294,7 +294,7 @@ function protectStandardAddresses(groups) {
   }
 }
 
-function availableAddressIds(nr, sysKey, groups = addressComparisonGroups(nr)) {
+function availableAddressIds(nr, sysKey, groups = addressComparisonGroups(nr,{[nr]:projectedCustomer(nr)})) {
   return [...new Set(groups.flatMap(group => group[sysKey])
     .map(address => addressChoiceId(sysKey, address)).filter(value => value !== ''))];
 }
@@ -312,18 +312,12 @@ function addressDeletionRow(nr, groups) {
 }
 
 function comparisonAddressActions(nr, sysKey, available, count) {
-  const groupId = `addr-group-${nr}-${sysKey}`;
   return `<div class="comparison-address-actions flex items-center gap-2">
     <label class="flex items-center gap-1.5 text-[10px] text-gray-400 cursor-pointer select-none">
       <input type="checkbox" class="rounded" onchange="toggleAllAddr(this, '${esc(nr)}', '${sysKey}')"
         ${count === available.length ? 'checked' : ''}> Alle Nebenadressen markieren
     </label>
     <span class="text-[10px] text-gray-400">${count}/${available.length}</span>
-    <button onclick="deleteSelectedAddresses('${esc(nr)}', '${groupId}', '${sysKey}')"
-      class="ml-auto px-2 py-0.5 text-[10px] rounded border border-red-300 dark:border-red-700 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition flex items-center gap-1 disabled:opacity-30"
-      id="del-btn-${groupId}" ${count ? '' : 'disabled'}>
-      <span class="material-symbols-outlined" style="font-size:12px">delete</span> Markierte löschen
-    </button>
   </div>`;
 }
 
@@ -364,44 +358,33 @@ function defaultAddressControls(nr, group) {
     if (canonicalShopwareId(row.django?.api_id) !== canonicalShopwareId(row.shopware.id)) {
       return 'Zuerst die SW6-Kunden-ID in der Bridge prüfen und zuordnen.';
     }
-    if (group.django.length !== 1 || group.shopware.length > 1) return 'Bitte Mehrfachzuordnungen prüfen.';
+    if (group.django.length !== 1 || group.shopware.length > 1) return 'Für Lieferung und Rechnung eine Shopware-Adresse auswählen und die doppelte Zuordnung lösen.';
     if (!sw || local.idWarning) return 'Zuerst die passende SW6-Adresse prüfen und ihre Adress-ID in der Bridge speichern.';
     if (!mt) return local.microtechAddressNumber === ''
       ? 'Zuerst die Microtech-Anschrift und den Ansprechpartner zuordnen.'
       : 'Microtech liefert die zugeordnete Anschrift oder den Kontakt nicht. Bitte neu suchen und AnsNr und AnspNr prüfen.';
-    if (!defaults) return 'Zuerst die Zuordnung von Anschrift und Ansprechpartner in Microtech prüfen.';
+    if (mt.defaultConflict || !defaults) return 'Zuerst die Zuordnung von Anschrift und Ansprechpartner in Microtech prüfen.';
     return '';
   }
   const problem = blocked();
-  const checkbox = (role, label, field, otherField, otherLabel) => {
+  const checkbox = (role, label, field) => {
     const checked = !problem && defaults[role];
     const mixed = !checked && [sw, local, mt].some(address => address?.[field]);
     hasMixedRole ||= mixed;
     const localOnly = !problem && !local[field] && sw[field] && mt[field]
       && !mt.defaultConflict && !mt[role + 'Conflict'];
-    let reason = problem;
-    if (!problem && !checked && !localOnly) {
-      // The remote sync validates the other Shopware default as part of the same pair.
-      const other = row.shopware.addresses.find(a => a[otherField]);
-      if (!other) reason = `Bitte zuerst die SW6-${otherLabel} prüfen.`;
-      else if (canonicalShopwareId(other.id) !== canonicalShopwareId(local.apiId)) {
-        const links = row.django.addresses.filter(a => canonicalShopwareId(a.api_id) === canonicalShopwareId(other.id));
-        if (!links.some(a => a.erp_ans_nr != null && a.erp_ans_nr !== '' &&
-            row.microtech.addresses?.some(mt => String(mt.ans_nr) === String(a.erp_ans_nr)))) {
-          reason = `Zuerst die SW6-${otherLabel} mit einer vorhandenen Microtech-Anschrift verknüpfen.`;
-        }
-      }
-    }
+    const reason = problem;
+    const staged = local && mergeDrafts.get(nr)?.roles[role] === local.id;
     if (reason) reasons.add(reason);
-    const title = reason || (checked ? 'Zum Wechseln die andere Adresse markieren.'
+    const title = staged ? 'Änderung zurücknehmen' : reason || (checked ? 'Zum Wechseln die andere Adresse markieren.'
       : localOnly ? 'Nur in der Bridge übernehmen' : 'Standardadresse prüfen und festlegen');
     return `<button type="button" class="address-role-check" role="checkbox"
       aria-label="${label}" aria-checked="${checked ? 'true' : mixed ? 'mixed' : 'false'}" title="${esc(title)}"
-      data-role="${role}" data-local-only="${localOnly}" ${checked || reason ? 'disabled' : ''}
-      onclick="selectAddressRole(this)"><span aria-hidden="true">${checked ? '✓' : mixed ? '−' : ''}</span>${role === 'shipping' ? 'Lieferung' : 'Rechnung'}</button>`;
+      data-role="${role}" data-local-only="${localOnly}" data-staged="${Boolean(staged)}" ${!staged && (checked || reason) ? 'disabled' : ''}
+      onclick="stageAddressRole(this)"><span aria-hidden="true">${checked ? '✓' : mixed ? '−' : ''}</span>${role === 'shipping' ? 'Lieferung' : 'Rechnung'}</button>`;
   };
-  const shipping = checkbox('shipping', 'Standardlieferanschrift', 'isShipping', 'is_invoice', 'Rechnungsadresse');
-  const billing = checkbox('billing', 'Standardrechnungsanschrift', 'isBilling', 'is_shipping', 'Lieferadresse');
+  const shipping = checkbox('shipping', 'Standardlieferanschrift', 'isShipping');
+  const billing = checkbox('billing', 'Standardrechnungsanschrift', 'isBilling');
   return `<div class="address-role-row" role="group" aria-label="Standards für ${esc(group.label)}"
       data-erp-nr="${esc(nr)}" data-address-id="${esc(local?.id ?? '')}">
     <strong>Standard für</strong>
@@ -416,9 +399,11 @@ function addressTransferArrows(nr, source, address) {
   const row = searchData[nr] || {};
   const person = address.contactName || address.label || '';
   const arrow = (action, left, target, disabledReason = '') => {
-    const label = [person, address.street, 'Nach ' + target + ' kopieren', disabledReason].filter(Boolean).join(' · ');
+    const key = action + ':' + (source === 'microtech' ? address.microtechAddressNumber : address.id);
+    const staged = Boolean(mergeDrafts.get(nr)?.copies[key]);
+    const label = staged ? 'Kopieren vorgemerkt – zurücknehmen' : [person, address.street, 'Nach ' + target + ' kopieren', disabledReason].filter(Boolean).join(' · ');
     return `<button type="button" class="comparison-address-copy${left ? ' comparison-address-copy-left' : ''}"
-      data-transfer="${action}" aria-label="${esc(label)}" title="${esc(label)}"
+      data-transfer="${action}" aria-pressed="${staged}" aria-label="${esc(label)}" title="${esc(label)}"
       ${disabledReason ? 'disabled' : ''} onclick="transferMergeAddress(this)">
       <span class="material-symbols-outlined" aria-hidden="true">${left ? 'arrow_back' : 'arrow_forward'}</span>
     </button>`;
@@ -460,13 +445,12 @@ function comparisonAddressCard(nr, sysKey, address) {
       : '';
   const footer = sysKey === 'microtech' ? defaultContactList(nr, address)
     : `<div class="contact-footer">${mappings}</div>`;
-  return `<article class="comparison-address-card ${contactCardClass(address)}" data-system="${esc(sysKey)}"
+  return `<article class="comparison-address-card ${contactCardClass(address)}${sysKey==='django' && mergeDrafts.get(nr)?.links[address.id] ? ' merge-edited' : ''}" data-system="${esc(sysKey)}"
       data-street="${esc(address.street || '')}" data-address-id="${esc(sysKey === 'microtech' ? address.microtechAddressNumber : address.id)}"
       data-contact-id="${esc(address.contacts?.[0]?.microtechContactNumber ?? '')}" data-erp-nr="${esc(nr)}">
     ${addressTransferArrows(nr, sysKey, address)}${contactNotice(address)}
     <div class="contact-content min-w-0">
-      ${contactRoleBadges(address.sharedPostal || address)}
-      ${address.sharedPostal ? '<small>Gemeinsame Microtech-Anschrift</small>' : ''}
+      ${contactRoleBadges(address)}
       ${contactDetails(address, checkbox, sysKey)}
       ${footer}
     </div>
@@ -500,15 +484,8 @@ function addressComparisonGroups(nr, sourceData = searchData) {
   bridgeRoles.forEach(address => { address.bridgeSelection = true; });
 
   const valueForPair = value => value === '' || value === null || value === undefined ? '' : String(value);
-  const pairKey = (ansNr, aspNr) => `${valueForPair(ansNr)}\u0000${valueForPair(aspNr)}`;
   const pairDetail = (ansNr, aspNr, suffix = '') =>
     `AnsNr ${valueForPair(ansNr) || '—'} · AnspNr ${valueForPair(aspNr) || '—'}${suffix}`;
-  const djangoByPair = new Map();
-  django.forEach((address, index) => {
-    const key = pairKey(address.microtechAddressNumber, address.microtechContactNumber);
-    if (!djangoByPair.has(key)) djangoByPair.set(key, []);
-    djangoByPair.get(key).push({address, index});
-  });
   const shopwareById = new Map();
   shopware.forEach((address, index) => {
     const id = canonicalShopwareId(address.id);
@@ -516,9 +493,6 @@ function addressComparisonGroups(nr, sourceData = searchData) {
     if (!shopwareById.has(id)) shopwareById.set(id, []);
     shopwareById.get(id).push({address, index});
   });
-  const djangoForPair = (ansNr, aspNr) => (djangoByPair.get(pairKey(ansNr, aspNr)) || [])
-    .filter(entry => !usedDjango.has(entry.index))
-    .map(entry => entry.address);
   const shopwareFor = addresses => {
     const ids = new Set(addresses.map(address => canonicalShopwareId(address.apiId)).filter(Boolean));
     const matches = [];
@@ -533,75 +507,52 @@ function addressComparisonGroups(nr, sourceData = searchData) {
 
   microtech.forEach(address => {
     const ansNr = address.microtechAddressNumber;
-    const contacts = address.contacts.length
-      ? (djangoByPair.has(pairKey(ansNr, '')) ? [null, ...address.contacts] : address.contacts)
-      : [null];
-    const defaults = contacts.filter(contact => contact?.isDefault);
-    const sameAddress = django.filter(item => String(item.microtechAddressNumber) === String(ansNr));
-    const selected = sameAddress.filter(item => item.bridgeSelection);
-    const selectedNumbers = new Set(selected.map(item => String(item.microtechContactNumber)));
+    const contacts = address.contacts;
+    const local = django.filter((item, index) => !usedDjango.has(index) && ansNr !== ''
+      && String(item.microtechAddressNumber) === String(ansNr));
+    const sw = shopwareFor(local);
+    const defaults = contacts.filter(c => c.isDefault);
     const standard = defaults.length === 1 ? defaults[0] : null;
-    const defaultName = standard ? contactLabel(address, standard.microtechContactNumber, standard.name) : '';
+    const linked = local.length === 1 ? contacts.find(c =>
+      String(c.microtechContactNumber) === String(local[0].microtechContactNumber)) : null;
+    const person = linked || standard || (!local.length && contacts.length === 1 ? contacts[0] : null);
+    const aspNr = person?.microtechContactNumber ?? '';
     const contactRequired = Boolean(contactRoles(address));
-    const issue = !address.contacts.length ? ''
-      : contactRequired && !defaults.length ? 'Kein Standard in microtech.'
-      : defaults.length > 1 ? 'Mehrere Standards in microtech.'
-      : '';
-    contacts.forEach(contact => {
-      const aspNr = contact?.microtechContactNumber ?? '';
-      const local = djangoForPair(ansNr, aspNr);
-      const sw = shopwareFor(local);
-      // The address flags alone say nothing about which contact Büro+ will
-      // use. Split the rows only after inspecting the whole contact list.
-      const ownsRoles = !address.contacts.length || Boolean(contact?.isDefault);
-      const duplicateName = contact?.name && contactLabel(address, aspNr, contact.name) !== contact.name;
-      if (duplicateName) [...local, ...sw].forEach(item => { item.contactSuffix = `(AnspNr ${aspNr})`; });
-      const remote = {
-        ...address, contacts: contact ? [contact] : [], contactCount: address.contacts.length,
-        suggestedLocal: contact ? suggestedByPostal.get(ansNr) : null,
-        contactRequired, defaultConflict: Boolean(issue),
-        contactName: [contact?.title, contact?.name].filter(Boolean).join(' '),
-        isShipping: ownsRoles && address.isShipping, isBilling: ownsRoles && address.isBilling,
-        shippingConflict: duplicateShipping || address.roleConflicts.includes('Lieferanschrift'),
-        billingConflict: duplicateBilling || address.roleConflicts.includes('Rechnungsanschrift'),
-      };
-      if (contactRequired && address.contacts.length && !contact) {
-        remote.contactWarning = 'Bitte einen Ansprechpartner zuordnen.';
-      } else if (issue) {
-        remote.contactWarning = issue;
-      } else if (standard && contact && selectedNumbers.has(String(aspNr)) && contact !== standard) {
-        remote.contactWarning = `In microtech ist ${defaultName} Standard.`;
-      } else if (contact === standard && contact && selected.some(item => String(item.microtechContactNumber) !== String(aspNr))) {
-        const names = [...new Set(selected.map(item => contactLabel(address, item.microtechContactNumber, item.contactName)))];
-        remote.contactWarning = `In der Bridge ist ${names.join(', ')} gewählt.`;
-      }
-      if (address.roleConflicts.length) {
-        remote.contactWarning = `Widersprüchliche Angaben zur ${address.roleConflicts.join(' und ')}.`;
-      } else if ((remote.isBilling && duplicateBilling) || (remote.isShipping && duplicateShipping)) {
-        remote.contactWarning = 'Mehrere Standardanschriften für dieselbe Rolle.';
-      }
-      local.filter(item => item.bridgeSelection).forEach(item => {
-        if (remote.contactWarning) item.contactWarning = remote.contactWarning;
-      });
-      markUsed(local, djangoIndex, usedDjango);
-      markUsed(sw, shopwareIndex, usedShopware);
-      // A single Microtech record can serve distinct SW6 delivery and billing rows.
-      for (const subset of local.length > 1 ? local.map(item => [item]) : [local]) {
-        const shops = local.length > 1
-          ? sw.filter(a => canonicalShopwareId(a.id) === canonicalShopwareId(subset[0].apiId)) : sw;
-        const display = {...remote};
-        if (local.length > 1) {
-          display.sharedPostal = remote;
-          for (const field of ['isShipping', 'isBilling']) {
-            if (sw.some(a => a[field]) && !shops.some(a => a[field])) display[field] = false;
-          }
-        }
-        groups.push({
-          label: `Anschrift ${ansNr}${contact ? ` · Kontakt ${aspNr}` : ''}`,
-          detail: pairDetail(ansNr, aspNr),
-          shopware: shops, django: subset, microtech: [display],
-        });
-      }
+    const remote = {
+      ...address, contacts: person ? [person] : [], contactCount: contacts.length, contactOptions: contacts,
+      suggestedLocal: suggestedByPostal.get(ansNr), contactRequired,
+      defaultConflict: defaults.length > 1 || (contactRequired && contacts.length > 0 && !standard)
+        || Boolean(contacts.length && local.length && (!linked || (contactRequired && linked !== standard))),
+      contactName: [person?.title, person?.name].filter(Boolean).join(' '),
+      shippingConflict: duplicateShipping || address.roleConflicts.includes('Lieferanschrift'),
+      billingConflict: duplicateBilling || address.roleConflicts.includes('Rechnungsanschrift'),
+    };
+    if (linked?.name && contactLabel(address, aspNr, linked.name) !== linked.name) {
+      [...local, ...sw].forEach(item => { item.contactSuffix = `(AnspNr ${aspNr})`; });
+    }
+    if (local.length > 1) {
+      remote.contactWarning = 'Mehrere Bridge-Adressen verwenden diese AnsNr. Shopware-Adressen abgleichen und die Nummern in der überzähligen Zeile entfernen.';
+    } else if (address.roleConflicts.length) {
+      remote.contactWarning = `Widersprüchliche Angaben zur ${address.roleConflicts.join(' und ')}.`;
+    } else if ((remote.isBilling && duplicateBilling) || (remote.isShipping && duplicateShipping)) {
+      remote.contactWarning = 'Mehrere Standardanschriften für dieselbe Rolle.';
+    } else if (defaults.length > 1) {
+      remote.contactWarning = 'Mehrere Standards in microtech.';
+    } else if (contactRequired && contacts.length && !standard) {
+      remote.contactWarning = 'Kein Standard in microtech.';
+    } else if (local.length && !linked && (local[0].microtechContactNumber !== '' || (contactRequired && contacts.length))) {
+      remote.contactWarning = 'Bitte einen Ansprechpartner dieser Anschrift zuordnen.';
+    } else if (standard && linked && linked !== standard && (contactRequired || local[0].bridgeSelection)) {
+      remote.contactWarning = `In microtech ist ${contactLabel(address, standard.microtechContactNumber, standard.name)} Standard.`;
+    }
+    if (remote.contactWarning) local.filter(item => item.bridgeSelection).forEach(item => {
+      item.contactWarning = remote.contactWarning;
+    });
+    markUsed(local, djangoIndex, usedDjango);
+    markUsed(sw, shopwareIndex, usedShopware);
+    groups.push({
+      label: `Anschrift ${ansNr}`, detail: pairDetail(ansNr, aspNr),
+      shopware: sw, django: local, microtech: [remote],
     });
   });
 
@@ -609,7 +560,7 @@ function addressComparisonGroups(nr, sourceData = searchData) {
     if (usedDjango.has(index)) return;
     const ansNr = address.microtechAddressNumber;
     const aspNr = address.microtechContactNumber;
-    const local = djangoForPair(ansNr, aspNr);
+    const local = [address];
     const sw = shopwareFor(local);
     if (microtech.length) local.filter(item => item.bridgeSelection).forEach(item => {
       item.contactWarning = item.contactSuggestion
@@ -636,20 +587,9 @@ function addressComparisonGroups(nr, sourceData = searchData) {
   });
   compareContactGroups(groups, sources);
   protectStandardAddresses(groups);
-  // Keep the selected people and the actual standards on the first page,
-  // even when a postal address has many other contacts.
   const priority = group => group.django.some(contactRoles) || group.shopware.some(contactRoles) ? 0
-    : group.microtech.some(contactRoles) ? 1 : isSecondaryContactGroup(group) ? 3 : 2;
+    : group.microtech.some(contactRoles) ? 1 : 2;
   groups.sort((a, b) => priority(a) - priority(b));
-  // One selector per postal address, even when individual contacts have separate rows.
-  // Include all its contacts regardless of pagination or collapsed detail rows.
-  const inventories = new Map(microtech.map(a => [a.microtechAddressNumber, a.contacts]));
-  for (const group of groups) {
-    const remote = group.microtech[0];
-    if (!remote || !inventories.has(remote.microtechAddressNumber)) continue;
-    remote.contactOptions = inventories.get(remote.microtechAddressNumber);
-    inventories.delete(remote.microtechAddressNumber);
-  }
   return groups;
 }
 
@@ -741,24 +681,9 @@ function contactComparisonRow(group, cells, controls = '') {
   });
 }
 
-function isSecondaryContactGroup(group) {
-  const [remote] = group.microtech;
-  return !group.shopware.length && !group.django.length && remote?.contacts.length && !remote.contactOptions
-    && !remote.suggestedLocal && !remote.contactWarning && !remote.contacts[0].isDefault && !remote.contacts[0].proposedDefault;
-}
-
 function renderContactGroups(nr, groups) {
-  const render = group => {
+  return groups.map(group => {
     const cells = SYSTEMS.map(({key}) => comparisonAddressCell(nr, key, group[key]));
     return contactComparisonRow(group, cells, defaultAddressControls(nr, group));
-  };
-  const main = [], extra = [];
-  for (const group of groups) {
-    (isSecondaryContactGroup(group) ? extra : main).push(group);
-  }
-  if (!main.length || !extra.length || isContactPreview()) return groups.map(render).join('');
-  return main.map(render).join('') + `<details class="contact-more">
-    <summary>Weitere microtech-Kontakte (${extra.length})</summary>
-    <div class="comparison-matrix">${extra.map(render).join('')}</div>
-  </details>`;
+  }).join('');
 }

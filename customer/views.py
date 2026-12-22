@@ -576,6 +576,24 @@ def customer_update_ids_api(request):
             result = update(target, value)
             if is_address and value:
                 result["order_address_backfill"] = _backfill_orders_after_mapping(target)
+        elif action == "save_address_link_batch":
+            from django.contrib.admin.models import CHANGE, LogEntry
+            from customer.models import Address
+
+            if not request.user.has_perm("customer.change_address"):
+                raise PermissionDenied
+            changes = body.get("changes")
+            with transaction.atomic():
+                saved = service.save_address_link_batch(customer_id, changes)
+                LogEntry.objects.log_actions(
+                    user_id=request.user.pk, queryset=Address.objects.filter(pk__in=[r["address_id"] for r in saved]),
+                    action_flag=CHANGE, change_message=json.dumps({"address_links": changes}, ensure_ascii=False),
+                )
+            result = {"saved": saved}
+            result["backfills"] = [
+                _backfill_orders_after_mapping(row["address_id"])
+                for row in saved if row["api_id"] and row["ans_nr"] is not None
+            ]
         elif action == "save_address_links":
             from django.contrib.admin.models import CHANGE, LogEntry
             from customer.models import Address
@@ -892,6 +910,15 @@ def customer_set_address_default_api(request):
         if not isinstance(body, dict):
             raise ValueError("Ein JSON-Objekt ist erforderlich.")
         role = body.get("role")
+        if role == "selection":
+            if not request.user.has_perm("customer.change_address"):
+                raise PermissionDenied
+            if body.get("confirmed") is not True:
+                raise ValueError("Bitte die Übernahme bestätigen.")
+            result = CustomerSyncDirectionService().save_default_selection(
+                erp_nr=body.get("erp_nr"), targets=body.get("targets"), user_id=request.user.pk,
+            )
+            return JsonResponse({"success": True, **result})
         if role == "bridge":
             if not request.user.has_perm("customer.change_address"):
                 raise PermissionDenied

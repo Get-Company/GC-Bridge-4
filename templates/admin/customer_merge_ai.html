@@ -773,6 +773,9 @@ async function addMicrotechResults(jobIds, searchId) {
 }
 
 async function doSearch({customerNumbers = null} = {}) {
+  if (savingCustomers.size) return alert('Bitte warten, bis das Speichern abgeschlossen ist.');
+  if (Object.keys(searchData).some(hasMergeEdits) && !confirm('Ungespeicherte Änderungen verwerfen und neu suchen?')) return;
+
   const criteria = {
     customer_number: document.getElementById('search-customer-number').value.trim(),
     shopware_customer_id: document.getElementById('search-shopware-customer-id').value.trim(),
@@ -797,6 +800,7 @@ async function doSearch({customerNumbers = null} = {}) {
 
   setSearchButtonLoading(true);
   document.getElementById('results-area').classList.remove('hidden');
+  mergeDrafts.clear();
   selectedAddressIds.clear();
   searchData = {};
   searchErps = [];
@@ -948,7 +952,7 @@ function showMoreAddressGroups(button) {
   if (row) row.outerHTML = renderComparisonRow(nr);
 }
 
-function renderComparisonRow(nr) {
+function renderCustomerState(nr) {
   const data = Object.fromEntries(SYSTEMS.map(system => [system.key, comparisonData(nr, system.key)]));
   const values = key => SYSTEMS.map(system => data[system.key]?.[key]);
   const nameDiff = comparisonDiff(values('name'));
@@ -965,10 +969,11 @@ function renderComparisonRow(nr) {
   );
   const visibleAddressGroups = addressGroups.slice(0, visibleGroupCount);
 
-  let html = `<div class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden mb-8 shadow-sm" id="row-${esc(nr)}">`;
+  let html = `<div class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden mb-8 shadow-sm" id="row-${esc(nr)}" data-erp-nr="${esc(nr)}" oninput="stageMergeField(event.target,this.dataset.erpNr)" onfocusout="finishMergeField(event,this.dataset.erpNr)" ${savingCustomers.has(nr) ? 'inert' : ''}>`;
   html += `<div class="bg-gray-50 dark:bg-gray-800 px-4 py-2 border-b border-gray-200 dark:border-gray-700 flex items-center gap-3">
     <span class="font-mono font-semibold" style="font-size:2rem;line-height:1">${esc(nr)}</span>
     <span id="row-spinner-${esc(nr)}" class="${isRowLoading(nr) ? '' : 'hidden'}">${spinner()}</span>
+    ${saveAllButton(nr)}
   </div>`;
   html += `<div class="comparison-matrix">
     <div class="comparison-matrix-corner">Merkmal</div>
@@ -1017,7 +1022,7 @@ function renderComparisonRow(nr) {
       labelClass: 'comparison-address-label', cellClass: 'comparison-address-cell',
     });
   }
-  html += `</div></div>`;
+  html += `</div><div class="merge-save-footer">${saveAllButton(nr)}</div></div>`;
   return html;
 }
 
@@ -1119,93 +1124,8 @@ function renderToggle(label, count, content, group = '') {
   </div>`;
 }
 
-/* ── Customer-number editing ─────────────────────────── */
-async function updateCustomerNumber(erpNr, sysKey, button) {
-  const field = button.closest('.customer-number-field');
-  const input = field?.querySelector('input');
-  const value = input?.value.trim();
-  const raw = searchData[erpNr]?.[sysKey];
-  if (!value || !raw) {
-    alert('Bitte eine Kundennummer eingeben.');
-    return;
-  }
-
-  const isShopware = sysKey === 'shopware';
-  const currentValue = isShopware ? raw.customerNumber : raw.erp_nr;
-  if (value === currentValue) return;
-
-  const payload = isShopware
-    ? { action: 'update_shopware_customer_number', shopware_id: raw.id, value }
-    : { action: 'update_erp_nr', customer_id: raw.id, value };
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-
-  try {
-    const resp = await fetch('/admin/customer-merge/api/update-ids/', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
-      body: JSON.stringify(payload),
-    });
-    const data = await resp.json();
-    if (!resp.ok || data.error) throw new Error(data.error || 'Kundennummer konnte nicht gespeichert werden.');
-
-    if (isShopware) {
-      raw.customerNumber = data.new_customer_number || value;
-      renderRowCells(erpNr);
-      renderMergeSection();
-    } else {
-      await refetchRow(erpNr, data.new_erp_nr || value);
-    }
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-    renderRowCells(erpNr);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
-async function updateBridgeCustomerName(button) {
-  const field = button.closest('.customer-number-field');
-  const input = field?.querySelector('input');
-  const erpNr = input?.dataset.erpNr;
-  const customerId = Number(input?.dataset.customerId);
-  const value = input?.value.trim();
-  const raw = searchData[erpNr]?.django;
-  if (!erpNr || !customerId || !raw) {
-    alert('Der GC-Bridge-Kunde konnte nicht bestimmt werden. Bitte erneut suchen.');
-    return;
-  }
-  if (!value) {
-    alert('Bitte einen Namen eingeben.');
-    return;
-  }
-  if (value === (raw.name || '')) return;
-
-  const idleLabel = button.innerHTML;
-  button.disabled = true;
-  button.innerHTML = spinner();
-  try {
-    const resp = await fetch('/admin/customer-merge/api/update-ids/', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
-      body: JSON.stringify({action: 'update_django_name', customer_id: customerId, value}),
-    });
-    const data = await resp.json();
-    if (!resp.ok || data.error) throw new Error(data.error || 'Name konnte nicht gespeichert werden.');
-    raw.name = data.new_name || value;
-    renderRowCells(erpNr);
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-    renderRowCells(erpNr);
-  } finally {
-    button.disabled = false;
-    button.innerHTML = idleLabel;
-  }
-}
-
 {% include "admin/_customer_merge_assignment.js" %}
+{% include "admin/_customer_merge_draft.js" %}
 
 async function refetchRow(oldNr, newNr, {reloadShopware = false} = {}) {
   if (searchProgress?.cacheId) {
@@ -1238,6 +1158,7 @@ async function refetchRow(oldNr, newNr, {reloadShopware = false} = {}) {
 }
 
 async function deleteDjangoCustomer(erpNr, button) {
+  if (hasMergeEdits(erpNr)) return alert('Bitte die Änderungen zuerst speichern oder verwerfen.');
   if (!confirm(`GC-Bridge-Kunde ${erpNr} einschließlich seiner lokalen Adressen löschen?`)) return;
   const idleLabel = button.innerHTML;
   button.disabled = true;
@@ -1276,49 +1197,6 @@ function toggleAllAddr(masterCb, erpNr, sysKey) {
   selected.clear();
   if (masterCb.checked) availableAddressIds(erpNr, sysKey).forEach(id => selected.add(id));
   renderRowCells(erpNr);
-}
-async function deleteSelectedAddresses(erpNr, groupId, sysKey = 'django') {
-  if (sysKey !== 'shopware' && sysKey !== 'django') return;
-  const selected = addressSelection(erpNr, sysKey);
-  const available = new Set(availableAddressIds(erpNr, sysKey));
-  const ids = [...selected].filter(id => available.has(id));
-  if (ids.length !== selected.size) {
-    renderRowCells(erpNr);
-    return alert('Die Auswahl enthält eine Standardadresse oder eine nicht mehr verfügbare Adresse. Bitte erneut prüfen.');
-  }
-  if (!ids.length) { alert('Keine Adressen ausgewählt.'); return; }
-  const isShopware = sysKey === 'shopware';
-  const shopwareCustomerId = isShopware ? searchData[erpNr]?.shopware?.id : '';
-  if (isShopware && !shopwareCustomerId) {
-    alert('Die Shopware-Kunden-ID fehlt. Bitte die Suche erneut ausführen.');
-    return;
-  }
-  const target = isShopware ? 'in Shopware' : 'in GC-Bridge';
-  if (!confirm(`${ids.length} Adresse(n) unwiderruflich ${target} löschen?`)) return;
-  const btn = document.getElementById(`del-btn-${groupId}`);
-  if (btn) { btn.disabled = true; btn.innerHTML = `${spinner()} Lösche...`; }
-  const url = isShopware
-    ? '/admin/customer-merge/api/delete-shopware-addresses/'
-    : '/admin/customer-merge/api/delete-addresses/';
-  const payload = isShopware
-    ? {customer_id: shopwareCustomerId, address_ids: ids}
-    : {erp_nr: erpNr, address_ids: ids.map(Number)};
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {'Content-Type':'application/json','X-CSRFToken':CSRF},
-      body: JSON.stringify(payload),
-    });
-    const data = await resp.json();
-    if (data.deleted) selected.clear();
-    if (!resp.ok || data.error) alert('Fehler: ' + (data.error || 'Löschen fehlgeschlagen.'));
-    else if (data.errors?.length) alert('Teilweise Fehler:\n' + data.errors.join('\n'));
-    await refetchRow(erpNr, erpNr, {reloadShopware: isShopware});
-  } catch (error) {
-    alert('Fehler: ' + error.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined" style="font-size:12px">delete</span> Markierte löschen'; }
-  }
 }
 
 /* ── Merge section ───────────────────────────────────── */
@@ -1696,6 +1574,7 @@ async function sendPendingShopwareMerge() {
 }
 
 async function executeShopwareMerge() {
+  if (Object.keys(searchData).some(hasMergeEdits)) return alert('Bitte die Änderungen zuerst speichern oder verwerfen.');
   if (swMergeBusy || swMergePending || !swMergePreview || !document.getElementById('sw-merge-modal').open) return;
   const {selection, data} = swMergePreview;
   if (JSON.stringify(selection) !== JSON.stringify(swMergeSelection())) { invalidateShopwareMergePreview(); return; }

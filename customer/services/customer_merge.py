@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -1435,6 +1436,71 @@ class CustomerIdUpdateService(BaseService):
         logger.info("Shopware address mapping changed: {} -> {} (address {})", old_api_id, new_api_id, address.pk)
         return {"old_api_id": old_api_id, "new_api_id": new_api_id}
 
+    @staticmethod
+    def _check_postal_assignment(address: Address, ans_nr: int | None) -> None:
+        # Both manual editors lock the customer before checking the customer-scoped AnsNr.
+        if ans_nr is not None and Address.objects.filter(
+            customer=address.customer, erp_ans_nr=ans_nr,
+        ).exclude(pk=address.pk).exists():
+            raise ValueError(
+                f"AnsNr {ans_nr} ist bereits zugeordnet. Bitte die Shopware-Adressen abgleichen "
+                "und bei gleicher Anschrift Lieferung und Rechnung in einer Zeile setzen."
+            )
+
+    @transaction.atomic
+    def save_address_link_batch(self, customer_id: int, changes: list) -> list[dict]:
+        """Validate one customer's final keys before committing any of its mapping changes."""
+        if type(customer_id) is not int or not isinstance(changes, list) or not changes:
+            raise ValueError("Kunde oder Adressänderungen fehlen.")
+        customer = Customer.objects.select_for_update().filter(pk=customer_id).first()
+        if not customer:
+            raise ValueError("Kunde nicht gefunden.")
+        addresses = {a.pk: a for a in customer.addresses.select_for_update()}
+        pending = {}
+        for change in changes:
+            if not isinstance(change, dict) or type(change.get("address_id")) is not int:
+                raise ValueError("Ungültige Adresse.")
+            pk = change["address_id"]
+            address = addresses.get(pk)
+            if not address or pk in pending:
+                raise ValueError("Adresse fehlt oder ist doppelt angegeben.")
+            previous = {"api_id": address.api_id, "ans_nr": address.erp_ans_nr, "asp_nr": address.erp_asp_nr}
+            if change.get("previous") != previous:
+                raise ValueError("Die Zuordnung hat sich geändert. Bitte neu laden.")
+            api_id = self._shopware_uuid(change.get("api_id"), "Adress-ID", allow_empty=True)
+            if not {"ans_nr", "asp_nr"} <= change.keys():
+                raise ValueError("Beide Nummernfelder sind erforderlich.")
+            ans, asp = change["ans_nr"], change["asp_nr"]
+            if any(n is not None and (type(n) is not int or not 0 <= n <= 2147483647) for n in (ans, asp)):
+                raise ValueError("Ungültige AnsNr oder AnspNr.")
+            pending[pk] = {"api_id": api_id, "ans_nr": ans, "asp_nr": asp}
+        ids = [row["api_id"] for row in pending.values() if row["api_id"]]
+        for pk, row in pending.items():
+            previous = addresses[pk]
+            ans = row["ans_nr"]
+            if not row["api_id"] and (ans is None or row["asp_nr"] is None):
+                moved = (previous.api_id or "").strip().lower().replace("-", "") in ids
+                if not moved or (ans, row["asp_nr"]) != (previous.erp_ans_nr, previous.erp_asp_nr):
+                    raise ValueError("Eine SW6-Adress-ID oder beide Microtech-Nummern müssen gesetzt bleiben.")
+            if ans is not None and any(
+                other_id != pk and pending.get(other_id, {}).get("ans_nr", other.erp_ans_nr) == ans
+                for other_id, other in addresses.items()
+            ):
+                raise ValueError(f"AnsNr {ans} ist bereits zugeordnet. Bitte nur eine Zeile verwenden.")
+        if len(set(ids)) != len(ids):
+            raise ValueError("SW6-Adress-ID mehrfach zugeordnet.")
+        # Release only the reviewed keys inside the transaction so swaps work in either order.
+        customer.addresses.filter(pk__in=pending).update(api_id="")
+        for pk in sorted(pending, key=lambda key: pending[key]["api_id"]):
+            address, row = addresses[pk], pending[pk]
+            if row["api_id"]:
+                self._check_manual_address_link(pk, row["api_id"])
+            address.api_id = row["api_id"]
+            address.save(update_fields=["api_id", "updated_at"])
+            if (address.erp_ans_nr, address.erp_asp_nr) != (row["ans_nr"], row["asp_nr"]):
+                self._save_microtech_numbers(address, row["ans_nr"], row["asp_nr"])
+        return [{"address_id": pk, **row} for pk, row in pending.items()]
+
     @transaction.atomic
     def save_address_links(
         self, address_id: int, value: str, numbers: dict, previous: dict, *, move_from: int | None = None,
@@ -1454,6 +1520,7 @@ class CustomerIdUpdateService(BaseService):
         ans, asp = numbers["ans_nr"], numbers["asp_nr"]
         if not api_id and (ans is None or asp is None):
             raise ValueError("Eine SW6-Adress-ID oder beide Microtech-Nummern müssen gesetzt bleiben.")
+        self._check_postal_assignment(address, ans)
         if move_from is not None:
             if type(move_from) is not int or move_from == address_id or not api_id:
                 raise ValueError("Ungültige Quelladresse.")
@@ -1565,6 +1632,7 @@ class CustomerIdUpdateService(BaseService):
             or (role and ans_nr != address.erp_ans_nr)
         ):
             raise ValueError("Die Bridge-Zuordnung hat sich geändert. Bitte erneut prüfen.")
+        self._check_postal_assignment(address, ans_nr)
 
         with microtech_connection() as client:
             remote = Upsert._customer_from_result(client.request_customer(erp_nr))
@@ -1588,7 +1656,8 @@ class CustomerIdUpdateService(BaseService):
                 or confirmation.get("postal") != [_to_str(postal.get(k)) for k in ("street", "zipCode", "city")]
             ):
                 raise ValueError("Die microtech-Auswahl hat sich geändert. Bitte erneut prüfen.")
-            move = None if role else self._reviewed_role_move(address, remote, ans_nr, asp_nr, confirmation)
+            contact_only = confirmation.get("contact_only") is True and previous == {"ans_nr": ans_nr, "asp_nr": asp_nr}
+            move = None if role or contact_only else self._reviewed_role_move(address, remote, ans_nr, asp_nr, confirmation)
 
             # Validate uniqueness before the first remote mutation. Local changes
             # are committed only after the wrapper confirms the chosen standard.
@@ -2254,6 +2323,7 @@ class CustomerSyncDirectionService(BaseService):
                 not target or ids._shopware_uuid(target.api_id, "Adress-ID") != sw_id
                 or (target.erp_ans_nr, target.erp_asp_nr) != (ans, asp)
                 or target.erp_nr not in (None, int(erp_nr))
+                or any(a.pk != address_id and a.erp_ans_nr == ans for a in addresses)
             ):
                 raise ValueError(stale)
             ids._check_address_link(address_id, sw_id)
@@ -2271,6 +2341,44 @@ class CustomerSyncDirectionService(BaseService):
             )
         return {"address_id": address_id, "roles": roles}
 
+    @transaction.atomic
+    def save_default_selection(self, *, erp_nr: str, targets: dict, user_id: int) -> dict:
+        """Lock and recheck all explicitly selected rows before changing either system."""
+        from django.contrib.admin.models import CHANGE, LogEntry
+
+        if not isinstance(erp_nr, str) or not erp_nr.isdecimal() or not isinstance(targets, dict) or not targets:
+            raise ValueError("Kunde oder Standardauswahl fehlt.")
+        if targets.keys() - {"shipping", "billing"}:
+            raise ValueError("Ungültige Adressrolle.")
+        customer = Customer.objects.select_for_update().filter(erp_nr=erp_nr).first()
+        if not customer:
+            raise ValueError("Kunde fehlt.")
+        addresses = {a.pk: a for a in customer.addresses.select_for_update()}
+        for target in targets.values():
+            if not isinstance(target, dict) or type(target.get("address_id")) is not int:
+                raise ValueError("Ungültige Adressauswahl.")
+            address = addresses.get(target["address_id"])
+            if (not address or not isinstance(target.get("defaults"), list)
+                    or any(type(n) is not int or n < 0 for n in target["defaults"])
+                    or CustomerIdUpdateService._shopware_uuid(target.get("api_id"), "Adress-ID")
+                    != CustomerIdUpdateService._shopware_uuid(address.api_id, "Adress-ID")
+                    or address.erp_ans_nr is None or target.get("ans_nr") != address.erp_ans_nr
+                    or target.get("asp_nr") != address.erp_asp_nr):
+                raise ValueError("Die Zuordnung hat sich geändert. Bitte erneut prüfen.")
+            CustomerIdUpdateService._check_postal_assignment(address, address.erp_ans_nr)
+        role = "shipping" if "shipping" in targets else "billing"
+        selected = targets[role]
+        paired = targets["billing"] if len(targets) == 2 else None
+        result = self.set_address_default(
+            erp_nr=erp_nr, django_address_id=selected["address_id"], role=role,
+            expected_defaults=selected["defaults"], paired=paired,
+        )
+        LogEntry.objects.log_actions(
+            user_id=user_id, queryset=customer.addresses.filter(pk__in=[t["address_id"] for t in targets.values()]),
+            action_flag=CHANGE, change_message=json.dumps({"defaults": targets}, ensure_ascii=False),
+        )
+        return result
+
     def set_address_default(
         self,
         *,
@@ -2279,6 +2387,7 @@ class CustomerSyncDirectionService(BaseService):
         role: str,
         follow_shopware: bool = False,
         expected_defaults: list[int] | None = None,
+        paired: dict | None = None,
     ) -> dict[str, Any]:
         """Set one fully mapped address as billing or shipping in all systems.
 
@@ -2375,7 +2484,21 @@ class CustomerSyncDirectionService(BaseService):
             )
             other_shopware_id = _to_str(shopware_customer.get(other_shopware_field)).lower().replace("-", "")
             other_local = None
-            if other_shopware_id in shopware_addresses:
+            if paired is not None:
+                other_local = customer.addresses.filter(pk=paired["address_id"]).first()
+                if not other_local:
+                    raise ValueError("Die zweite Adresse gehört nicht zu diesem Kunden.")
+                other_shopware_id = CustomerIdUpdateService._shopware_uuid(other_local.api_id, "Adress-ID")
+                if other_shopware_id not in shopware_addresses:
+                    raise ValueError("Die zweite SW6-Adresse gehört nicht zu diesem Kunden.")
+                other_remote = next((item for item in remote_addresses
+                                     if _mt_int(item["addressSubNumber"]) == other_local.erp_ans_nr), None)
+                if not other_remote:
+                    raise ValueError("Die zweite Microtech-Anschrift fehlt.")
+                flags = contact_service._contact_flags(other_remote.get("contacts"), int(erp_nr), other_local.erp_ans_nr)
+                if sorted(n for n, active in flags.items() if active) != paired["defaults"]:
+                    raise ValueError("Der zweite Standardkontakt hat sich geändert. Bitte erneut prüfen.")
+            elif other_shopware_id in shopware_addresses:
                 if other_shopware_id == shopware_address_id:
                     other_local = address
                 else:
@@ -2393,6 +2516,8 @@ class CustomerSyncDirectionService(BaseService):
                     else:
                         other_local = other_candidates.first()
             other_number = _mt_int(other_local.erp_ans_nr) if other_local else None
+            if other_number == microtech_address_number and other_shopware_id != shopware_address_id:
+                raise ValueError("Für dieselbe Microtech-Anschrift bitte eine Shopware-Adresse für beide Standards wählen.")
             if other_number is None or not any(
                 isinstance(item, dict) and _mt_int(item.get("addressSubNumber")) == other_number
                 for item in remote_addresses
@@ -2454,7 +2579,7 @@ class CustomerSyncDirectionService(BaseService):
 
             # Compare the complete pair before changing either remote system.
             shop_current = _to_str(shopware_customer.get(shopware_field)).replace("-", "").lower()
-            selected = {sub: number for sub, number in contact_pairs if sub == microtech_address_number}
+            selected = {sub: number for sub, number in contact_pairs if paired is not None or sub == microtech_address_number}
             mt_current = all(
                 _mt_int(remote.get(f"default{key}AddressNumber")) == expected
                 and all(a.get(f"isDefault{key}") is (_mt_int(a["addressSubNumber"]) == expected)
@@ -2463,8 +2588,13 @@ class CustomerSyncDirectionService(BaseService):
             ) and not any(
                 contact_service.contact_default_changes(remote, sub, number) for sub, number in selected.items()
             )
+            updates = {}
             if not follow_shopware and shop_current != shopware_address_id:
-                shopware_service.update_customer(shopware_customer_id, {shopware_field: shopware_address_id})
+                updates[shopware_field] = shopware_address_id
+            if paired is not None and _to_str(shopware_customer.get(other_shopware_field)).lower().replace("-", "") != other_shopware_id:
+                updates[other_shopware_field] = other_shopware_id
+            if updates:
+                shopware_service.update_customer(shopware_customer_id, updates)
             if not mt_current:
                 contact_service.set_default_address_pair(
                     client=microtech_client, erp_nr=erp_nr,
@@ -2482,6 +2612,10 @@ class CustomerSyncDirectionService(BaseService):
             if other_shopware_id == shopware_address_id:
                 locked_addresses.update(is_shipping=False, is_invoice=False)
                 locked_addresses.filter(pk=django_address_id).update(is_shipping=True, is_invoice=True)
+            elif paired is not None:
+                locked_addresses.update(is_shipping=False, is_invoice=False)
+                locked_addresses.filter(pk=shipping_local.pk).update(is_shipping=True)
+                locked_addresses.filter(pk=billing_local.pk).update(is_invoice=True)
             else:
                 locked_addresses.update(**{django_field: False})
                 locked_addresses.filter(pk=django_address_id).update(**{django_field: True})

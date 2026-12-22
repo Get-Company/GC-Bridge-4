@@ -1,17 +1,15 @@
 function editableCustomerNumberField(erpNr, sysKey, customer) {
+  const field = sysKey === 'shopware' ? 'customerNumber' : 'erp_nr';
+  const edited = mergeDrafts.get(erpNr)?.account[sysKey + '.' + field];
   return `<div class="customer-number-field">
       <input type="text" value="${esc(customer.customerNr)}" aria-label="${esc(customer.customerNrLabel)}"
-        autocomplete="off">
-      <button type="button" data-erp-nr="${esc(erpNr)}" onclick="updateCustomerNumber(this.dataset.erpNr, '${sysKey}', this)">
-        Speichern
-      </button>
+        autocomplete="off" ${edited ? 'data-pending' : ''} data-system="${sysKey}" data-field="${field}">
   </div>`;
 }
 function editableBridgeCustomerName(erpNr, raw, customer) {
   return `<div class="customer-number-field">
       <input type="text" value="${esc(customer.name)}" aria-label="Name GC-Bridge" autocomplete="off"
-        data-erp-nr="${esc(erpNr)}" data-customer-id="${esc(raw.id)}">
-      <button type="button" onclick="updateBridgeCustomerName(this)">Speichern</button>
+        ${mergeDrafts.get(erpNr)?.account['django.name']?'data-pending':''} data-erp-nr="${esc(erpNr)}" data-customer-id="${esc(raw.id)}">
   </div>`;
 }
 function identifierLabel(label, status = '') {
@@ -41,8 +39,8 @@ function editableShopwareMapping(label, value, action, idKey, idValue, erpNr, st
   return `<div class="merge-identifier"><dt>${identifierLabel(label, status)}</dt><dd><div class="customer-number-field shopware-id-field${state}">
       <textarea rows="2" aria-label="${esc(label)}" autocomplete="off" spellcheck="false"
         data-erp-nr="${esc(erpNr)}" data-id-key="${esc(idKey)}" data-action="${esc(action)}" data-id-value="${esc(idValue)}"
-        data-suggested="${esc(suggested)}" oninput="checkShopwareId(this)" aria-invalid="${Boolean(swapped)}">${esc(value)}</textarea>
-      ${isCustomer ? `<button type="button" onclick="updateShopwareMapping(this, '${esc(action)}')" ${swapped ? 'disabled' : ''}>Speichern</button>` : ''}
+        ${isCustomer && mergeDrafts.get(erpNr)?.account['django.api_id']?'data-pending':''} data-suggested="${esc(suggested)}" oninput="checkShopwareId(this)"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();renderRowCells(this.dataset.erpNr)}" aria-invalid="${Boolean(swapped)}">${esc(value)}</textarea>
       <span class="identifier-warning" role="alert">${esc(warning)}</span>
       ${isCustomer ? '' : '<span class="identifier-status" role="status"></span>'}
   </div></dd></div>`;
@@ -74,8 +72,8 @@ function singleContactSuggestion(nr, local, ansNr = local?.erp_ans_nr) {
   return claimed ? null : {postal, person};
 }
 
-function bridgeContactTargets(nr, postal) {
-  const local = searchData[nr]?.django?.addresses || [];
+function bridgeContactTargets(nr, postal, row = searchData[nr]) {
+  const local = row?.django?.addresses || [];
   const linked = local.filter(a => String(a.erp_ans_nr ?? '') === String(postal.ans_nr));
   if (linked.length) return linked;
   return local.filter(a => a.erp_ans_nr == null &&
@@ -99,24 +97,10 @@ function previewContactNumbers(field, selected = false) {
   if (valid) heading.dataset.nextContact = assignmentName(person).join(' ').trim() || 'Ohne Namen';
   else delete heading.dataset.nextContact;
   hint.textContent = valid
-    ? 'Enter zum Bestätigen · Esc zum Verwerfen'
+    ? 'Enter aktualisiert die Ansicht'
     : pending && ans.value && !postal ? 'Anschrift nicht gefunden'
     : pending && asp.value && !person ? 'AnspNr passt nicht zur Anschrift'
-    : 'Enter öffnet den Zuordnungsdialog';
-  for (const list of matrix.querySelectorAll('.postal-contacts')) {
-    const boxes = list.querySelectorAll('.postal-person-check');
-    const first = boxes[0];
-    if (!first || first.dataset.erpNr !== nr) continue;
-    const preview = Boolean(valid && first.dataset.ansNr === ans.value);
-    list.classList.toggle('is-preview', preview);
-    const status = list.querySelector('.postal-heading small');
-    status.textContent = preview ? 'Vorschau' : status.dataset.saved;
-    for (const box of boxes) {
-      box.checked = preview ? box.dataset.aspNr === asp.value : box.defaultChecked;
-      box.closest('.postal-person').classList.toggle('is-default', box.checked);
-      box.disabled = preview ? isRowLoading(nr) : box.dataset.locked === 'true';
-    }
-  }
+    : '';
 }
 
 function selectBridgeContact(field, ansNr, aspNr) {
@@ -154,20 +138,19 @@ function editableMicrotechMapping(address) {
   const suggestion = address.contactSuggestion;
   return `<div class="merge-identifier"><dt>microtech</dt><dd><div class="microtech-number-field"
       data-address-id="${esc(address.id)}" oninput="editMicrotechNumbers(event.target)"
-      onkeydown="if(event.key==='Enter' && event.target.tagName==='INPUT'){event.preventDefault();updateMicrotechAddressMapping(event.target)}
-        if(event.key==='Escape'){event.preventDefault();selectBridgeContact(this)}">
+      onkeydown="if(event.key==='Enter' && event.target.tagName==='INPUT'){event.preventDefault();renderRowCells(this.closest('[data-erp-nr]').dataset.erpNr)}
+        if(event.key==='Escape'){event.preventDefault();selectBridgeContact(this);stageMergeField(event.target,this.closest('[data-erp-nr]').dataset.erpNr)}">
       <div class="microtech-pair-title">Microtech-Zuordnung</div>
       <label>AnsNr<input type="number" min="0" value="${esc(address.microtechAddressNumber)}" max="2147483647" aria-label="microtech AnsNr" autocomplete="off"></label>
       <label>AnspNr<input type="number" min="0" value="${esc(address.microtechContactNumber)}" max="2147483647" aria-label="microtech AnspNr" autocomplete="off"></label>
-      <small class="mapping-enter-hint" aria-live="polite">Enter öffnet den Zuordnungsdialog</small>
+      <small class="mapping-enter-hint" aria-live="polite"></small>
       <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · AnsNr ${esc(suggestion?.postal.ans_nr ?? '')} · AnspNr ${esc(suggestion?.person.asp_nr ?? '')}</small>
-      <button type="button" class="save-address-links" onclick="saveAddressLinks(this)">Zuordnung speichern</button>
   </div></dd></div>`;
 }
 function shopwareCustomerMapping(nr, raw, status = '') {
   const target = searchData[nr]?.django;
   const transfer = target?.id
-    ? `<button type="button" data-erp-nr="${esc(nr)}" onclick="adoptShopwareCustomerId(this.dataset.erpNr, this)">Zu GC-Bridge übernehmen</button>`
+    ? `<button type="button" data-erp-nr="${esc(nr)}" onclick="stageShopwareCustomerId(this.dataset.erpNr, this)">Zu GC-Bridge übernehmen</button>`
     : '';
   return `<div class="merge-identifier"><dt>${identifierLabel('SW6-Kunden-ID', status)}</dt><dd><div class="customer-number-field shopware-id-field">
       <span class="shopware-id-value">${esc(raw.id || '—')}</span>${transfer}

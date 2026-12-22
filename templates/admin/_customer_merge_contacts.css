@@ -141,13 +141,6 @@
   .contact-footer .sw-address-id .merge-identifier { display: block; }
   .sw-address-id dd { user-select: all; cursor: text; margin-top: .3rem; }
   .contact-footer .shopware-id-field .identifier-warning { font: 600 .8rem/1.45 system-ui, sans-serif; }
-  .contact-footer:not(:has([data-pending])) .save-address-links { display: none; }
-  .contact-footer .microtech-number-field .save-address-links {
-    grid-column: 1 / -1; background: #12675e; color: white; border-radius: .4rem;
-    padding: .5rem; font: 600 .8rem/1.35 system-ui, sans-serif; cursor: pointer;
-  }
-  .contact-footer .microtech-number-field .save-address-links:hover { background: #0c514b; }
-  .contact-footer .microtech-number-field .save-address-links:disabled { background: #64748b; cursor: not-allowed; }
   .contact-footer .shopware-id-field:has([aria-invalid=true]) .identifier-warning {
     display: block; padding: .45rem; border-radius: .4rem; background: #fff1db; color: #85430c;
   }
@@ -239,9 +232,6 @@
   .dark .postal-contacts.has-conflict .is-default { background: #451a03; color: #ffdfb8; }
   .dark .postal-heading small, .dark .postal-person small, .dark .mapping-enter-hint, .dark .contact-empty { color: #bfcedd; }
   .dark .postal-contacts p { color: #ffdfb8; }
-  .contact-more { grid-column: 1 / -1; }
-  .contact-more summary { padding: .8rem 1rem; color: #446079; background: #fafcfe; font-size: .8rem; cursor: pointer; }
-  .contact-more .comparison-matrix { border: 0; border-radius: 0; }
   @container (max-width: 20rem) {
     .contact-roles { flex-direction: column; }
     .contact-role.active + .contact-role.active { margin-inline-start: 0; }
@@ -253,7 +243,7 @@
   .dark .contact-agreement .comparison-address-card { background: #12392e; border-color: #24785b; }
   .dark .comparison-address-card.contact-conflict { border-color: #f59e0b; }
   .dark .contact-warning { background: #451a03; color: #fde68a; border-color: #92400e; }
-  .dark .contact-role, .dark .contact-more summary { color: #cbd5e1; background: #263547; border-color: #475569; }
+  .dark .contact-role { color: #cbd5e1; background: #263547; border-color: #475569; }
   .dark .contact-role.active { background: #134e4a; color: #ccfbf1; border-color: #0f766e; }
   .dark .contact-details, .dark .microtech-number-field label { color: #becddd; }
   .dark .contact-person, .dark .contact-company,
@@ -261,3 +251,18 @@
   .dark .contact-note { color: #99f6e4; }
   .dark .contact-footer { border-color: #475569; }
   .dark .contact-footer .merge-address-identifiers { background: transparent; }
+
+.merge-save-footer { display:flex; padding:.75rem 1rem; border-top:1px solid #94a3b844; }
+.merge-save-footer:empty { display:none; }
+.merge-save-all { margin-left:auto; background:#086760; color:white; padding:.55rem 1rem; font-size:.875rem; font-weight:600; border-radius:.5rem; }
+.merge-save-all:disabled { opacity:.45; cursor:default; }
+.merge-save-all:enabled:hover { background:#065650; }
+#merge-save-dialog { margin:auto; padding:1.35rem; background:white; color:#20354b; border:0; border-radius:.8rem; max-width:min(26rem,94vw); }
+#merge-save-dialog::backdrop { background:#10233b69; }
+#merge-save-dialog h2 { font-size:1.05rem; font-weight:650; }
+#merge-save-dialog footer { display:flex; gap:1.5rem; margin-top:1.25rem; }
+#merge-save-dialog [value=discard] { color:#9e3434; padding:.5rem; }
+.comparison-matrix .merge-edited, .comparison-matrix [data-staged=true],
+.comparison-matrix [aria-pressed=true], .comparison-matrix [data-pending] { outline:2px solid #d29529; outline-offset:-2px; }
+.comparison-address-card:has(input[class*="addr-cb-"]:checked) { outline:2px solid #dc4545; outline-offset:-2px; background:#ef444415; }
+[id^="row-"][aria-busy=true] { opacity:.65; }
