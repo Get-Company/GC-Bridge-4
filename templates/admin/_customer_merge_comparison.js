@@ -663,14 +663,11 @@ function compareContactGroups(groups, sources) {
     if (linkedIds.get(id) > 1) return 'SW6-Adress-ID mehrfach zugeordnet.';
     if (!mapped) return '';
     if (person(mapped) && person(item) && person(mapped) !== person(item)) return 'Ansprechpartner weicht ab. SW6-Adress-ID prüfen.';
-    if (['street', 'zip', 'city'].some(field => clean(item[field]) && clean(mapped[field]) && clean(item[field]) !== clean(mapped[field]))) {
-      return 'Anschrift weicht ab. SW6-Adress-ID prüfen.';
-    }
     return '';
   };
   for (const group of groups) {
-    // IDs and names are independent checks. A customer ID pasted into an
-    // address field must never produce a green row, even if the labels match.
+    // Postal fields can differ until the next sync. The explicit SW6 address
+    // ID determines the link, independently of street, postcode and city.
     const [sw] = group.shopware, [local] = group.django, [remote] = group.microtech;
     for (const item of group.django) {
       const id = canonicalShopwareId(item.apiId);
@@ -686,10 +683,6 @@ function compareContactGroups(groups, sources) {
     if (remote && person(local) && person(remote) && person(local) !== person(remote)) {
       local.contactWarning ||= `In microtech ist ${remote.contactName} zugeordnet.`;
       remote.contactWarning ||= `In der Bridge ist ${local.contactName} zugeordnet.`;
-    }
-    if (remote && ['street','zip','city'].some(k => clean(remote[k]) && clean(local[k]) && clean(remote[k]) !== clean(local[k]))) {
-      local.contactWarning ||= 'Anschrift weicht von microtech ab.';
-      remote.contactWarning ||= 'Anschrift weicht von der Bridge ab.';
     }
     const linkedShop = group.shopware.length === 1 ? sw : null;
     const differences = new Map();

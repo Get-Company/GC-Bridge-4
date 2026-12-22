@@ -23,7 +23,8 @@
   #assignment-review button:disabled { opacity:.48; cursor:default; }
   #assignment-review :focus-visible { outline:2px solid #4193ce; outline-offset:3px; }
   .shopware-id-field .identifier-warning { grid-column:1 / -1; color:#a34608; font-size:.77rem; font-weight:600; display:flex; gap:.3rem; align-items:center; }
-  .shopware-id-field .identifier-warning:empty { display:none; }
+  .shopware-id-field .identifier-status { grid-column:1 / -1; font:500 .76rem/1.4 system-ui, sans-serif; }
+  .shopware-id-field .identifier-warning:empty, .shopware-id-field .identifier-status:empty { display:none; }
   .comparison-identity-status[hidden] { display:none; }
   .shopware-id-field button:disabled { opacity:.5; cursor:not-allowed; }
   .shopware-id-field textarea[aria-invalid=true],.shopware-id-field.id-mismatch textarea { border-color:#e18a32; }

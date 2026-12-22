@@ -154,7 +154,9 @@ function checkShopwareId(input) {
   input.setAttribute('aria-invalid', String(Boolean(error)));
   wrapper.querySelector('button').disabled = !!error;
   wrapper.querySelector('.identifier-warning').textContent = error ? '⚠ ' + error : '';
-  wrapper.classList.toggle('id-match', !!id && !error && id === input.dataset.suggested);
+  if (address) wrapper.querySelector('.identifier-status').textContent = '';
+  const matches = address ? matchesShopwareAddressId(input.dataset.erpNr, id) : id && id === input.dataset.suggested;
+  wrapper.classList.toggle('id-match', Boolean(!error && matches));
   wrapper.classList.toggle('id-mismatch', !!id && !!input.dataset.suggested && id !== input.dataset.suggested);
   markPendingMapping(input);
   return !error;
@@ -201,8 +203,13 @@ async function confirmShopwareId(erpNr, button, address, idValue, input, suggest
   const target = address ? local?.addresses?.find(a => String(a.id) === String(idValue)) : local;
   if (!target || !idValue) return alert('Bridge-Datensatz fehlt. Bitte neu suchen.');
   const current = canonicalShopwareId(target.api_id);
-  if (current === input) return;
-  const propose = input && suggested && suggested !== input;
+  if (current === input) {
+    if (address && input) {
+      button.closest('.shopware-id-field').querySelector('.identifier-status').textContent = 'SW6-Adress-ID bereits gespeichert.';
+    }
+    return;
+  }
+  const propose = !address && input && suggested && suggested !== input;
   const choices = [shopwareIdChoice(input, address, suggested === input && !!input)];
   if (propose) choices.unshift(shopwareIdChoice(suggested, address, true));
   const choice = await reviewAssignment({

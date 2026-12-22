@@ -2568,7 +2568,7 @@ assert.match(dialog.explain(dialog.choices[1]).impact, /Anschrift 3 wird Standar
 assert.deepEqual(currentRoleAddresses(local,addresses), {is_shipping:[[0,[2]]]});
 ''')
 
-    def test_shopware_fields_block_swaps_and_only_suggest_an_unambiguous_address(self):
+    def test_shopware_fields_block_swaps_and_respect_the_selected_address_id(self):
         self.run_js(r'''
 const sw = {id:'a'.repeat(32), addresses:[
   {id:'b'.repeat(32), firstName:'Ada', street:'Weg 1', zipcode:'89000', city:'Ulm'},
@@ -2576,12 +2576,9 @@ const sw = {id:'a'.repeat(32), addresses:[
 searchData['10'] = {shopware:sw, django:{addresses:[
   {id:5, first_name:'Ada', street:'Weg 1', postal_code:'89000', city:'Ulm'},
 ]}};
-assert.equal(suggestedShopwareId('10','customer_id',1), sw.id);
-assert.equal(suggestedShopwareId('10','address_id',5), sw.addresses[0].id);
-sw.addresses.push({...sw.addresses[0], id:'c'.repeat(32)});
-assert.equal(suggestedShopwareId('10','address_id',5), '');
-const button = {}, note = {};
-const wrapper = {classList:{toggle(){}},querySelector:s=>s==='button'?button:note};
+sw.addresses.push({...sw.addresses[0], id:'c'.repeat(32),street:'Neue Straße 2'});
+const button = {}, note = {}, status = {};
+const wrapper = {classList:{toggle(){}},querySelector:s=>s==='button'?button:s==='.identifier-status'?status:note};
 const input = {dataset:{idKey:'customer_id'},value:sw.addresses[0].id,
   closest:s=>s==='.shopware-id-field'?wrapper:null, setAttribute(){},setCustomValidity(){}};
 assert.equal(checkShopwareId(input),false);
@@ -2597,6 +2594,28 @@ assert.equal(checkShopwareId(input),true);
 assert.equal(button.disabled,false);
 assert.equal(note.textContent,'');
 assert.equal(networkCalls.length,0);
+button.closest = () => wrapper;
+const chosen = sw.addresses[1].id;
+const local = searchData['10'].django.addresses[0];
+local.api_id = chosen;
+const field = editableShopwareMapping('SW6-Adress-ID',chosen,'update_shopware_address_id','address_id',5,'10');
+assert.match(field,/id-match/);
+assert.doesNotMatch(field,/id-mismatch/);
+await confirmShopwareId('10',button,true,5,chosen,'');
+assert.match(status.textContent,/bereits gespeichert/);
+assert.equal(networkCalls.length,0);
+checkShopwareId(input);
+assert.equal(status.textContent,'');
+local.api_id = '';
+reviewAssignment = async review => {
+  assert.deepEqual(review.choices.map(c=>c.id),[chosen]);
+  return review.choices[review.selected];
+};
+renderMergeSection = () => {};
+setNextResponse(async()=>({ok:true,json:async()=>({})}));
+await confirmShopwareId('10',button,true,5,chosen,sw.addresses[0].id);
+assert.equal(networkCalls.length,1);
+assert.equal(networkCalls[0].body.value,chosen);
 ''')
 
     def test_timeout_keeps_durable_operation_and_retry_uses_same_id(self):
@@ -2854,6 +2873,9 @@ assert.match(render(), /passende SW6-Adresse prüfen/);
 assert.ok(checks().every(html => html.includes('disabled')));
 local.api_id = 'one';
 local.is_shipping = local.is_invoice = false;
+// Split SW6 defaults, only the shipping address is present in Microtech.
+local.street = row.microtech.addresses[0].street = 'Alte Straße 1';
+row.shopware.addresses[0].street = 'Neue Straße 2';
 row.shopware.addresses[0].is_invoice = false;
 row.shopware.addresses.push({id:'two', is_invoice:true});
 row.django.addresses.push({id:12, api_id:'two', erp_ans_nr:1, erp_asp_nr:0});
@@ -2909,8 +2931,10 @@ django.addresses[0].company='Muster GmbH';
 django.addresses[0].street='Weg 1';
 microtech.addresses[0].street='Weg 2';
 assert.ok(row().includes('Muster GmbH'));
-assert.ok(row().includes('Anschrift weicht von microtech ab.'));
-assert.ok(!row().includes('contact-agreement'));
+Object.assign(shopware.addresses[0],{street:'Weg 3',zipcode:'00000',city:'Neustadt'});
+Object.assign(django.addresses[0],{postal_code:'11111',city:'Altstadt'});
+assert.ok(!row().includes('Anschrift weicht'));
+assert.ok(row().includes('contact-agreement'));
 microtech.addresses[0].street='Weg 1';
 django.addresses[0].api_id = 'SWADDRESS';
 assert.ok(row().includes('contact-agreement'), 'Hyphens and case are immaterial for SW6 IDs');
@@ -2940,7 +2964,7 @@ django.addresses[0].erp_ans_nr = 1;
 assert.ok(!row().includes('contact-agreement'));
 ''')
 
-    def test_swapped_shopware_address_ids_warn_even_for_identical_names(self):
+    def test_explicit_shopware_address_ids_win_over_street_matches_but_must_be_unique(self):
         self.run_js(r'''
 searchData = {'10001': {
   shopware: {id: 'sw-customer', addresses: [
@@ -2953,8 +2977,8 @@ searchData = {'10001': {
   ]},
 }};
 let html = renderComparisonRow('10001');
-assert.equal((html.match(/Anschrift weicht ab. SW6-Adress-ID prüfen/g)||[]).length, 4);
-assert.ok(!html.includes('SW6-Adress-ID ✓ identisch'));
+assert.doesNotMatch(html, /Anschrift weicht|SW6-Adress-ID prüfen|id-mismatch/);
+assert.equal((html.match(/SW6-Adress-ID ✓ identisch/g)||[]).length, 2);
 const [first, second] = searchData['10001'].django.addresses;
 first.api_id = 'a';
 assert.ok(renderComparisonRow('10001').includes('SW6-Adress-ID mehrfach zugeordnet'));

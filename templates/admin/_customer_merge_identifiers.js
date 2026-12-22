@@ -23,36 +23,28 @@ function identifierRows(entries) {
 function canonicalShopwareId(value) {
   return String(value || '').trim().toLowerCase().replaceAll('-', '');
 }
-function suggestedShopwareId(nr, key, id) {
-  const sources = searchData[nr];
-  if (!sources?.shopware?.id) return '';
-  if (key === 'customer_id') return canonicalShopwareId(sources.shopware.id);
-  const local = sources.django?.addresses?.find(row => String(row.id) === String(id));
-  if (!local) return '';
-  const norm = value => String(value || '').trim().toLowerCase();
-  const matches = (sources.shopware.addresses || []).filter(sw =>
-    ['street','postal_code','city'].every(k => norm(local[k]) && norm(local[k]) === norm(sw[k === 'postal_code' ? 'zipcode' : k]))
-    && norm(local.first_name) === norm(sw.firstName) && norm(local.last_name) === norm(sw.lastName)
-    && (norm(local.last_name) || norm(local.first_name) || (norm(local.company) && norm(local.company) === norm(sw.company))));
-  return matches.length === 1 ? canonicalShopwareId(matches[0].id) : '';
+function matchesShopwareAddressId(nr, id) {
+  return !!id && searchData[nr]?.shopware?.addresses?.some(a => canonicalShopwareId(a.id) === id);
 }
 
 function editableShopwareMapping(label, value, action, idKey, idValue, erpNr, status = '') {
-  const suggested = suggestedShopwareId(erpNr, idKey, idValue);
   const current = canonicalShopwareId(value);
   const isCustomer = idKey === 'customer_id';
   const sw = searchData[erpNr]?.shopware;
+  const suggested = isCustomer ? canonicalShopwareId(sw?.id) : '';
   const swapped = !!current && (isCustomer ? sw?.addresses?.some(addr => canonicalShopwareId(addr.id) === current)
     : canonicalShopwareId(sw?.id) === current);
   const warning = !swapped ? '' : isCustomer ? '⚠ Adress-ID im Kundenstamm.' : '⚠ Kunden-ID im Adressfeld.';
+  const matches = isCustomer ? current && current === suggested : matchesShopwareAddressId(erpNr, current);
   const state = swapped || (suggested && current && current !== suggested) ? ' id-mismatch'
-    : current && current === suggested ? ' id-match' : '';
+    : matches ? ' id-match' : '';
   return `<div class="merge-identifier"><dt>${identifierLabel(label, status)}</dt><dd><div class="customer-number-field shopware-id-field${state}">
       <textarea rows="2" aria-label="${esc(label)}" autocomplete="off" spellcheck="false"
         data-erp-nr="${esc(erpNr)}" data-id-key="${esc(idKey)}" data-id-value="${esc(idValue)}"
         data-suggested="${esc(suggested)}" oninput="checkShopwareId(this)" aria-invalid="${Boolean(swapped)}">${esc(value)}</textarea>
       <button type="button" onclick="updateShopwareMapping(this, '${esc(action)}')" ${swapped ? 'disabled' : ''}>Speichern</button>
       <span class="identifier-warning" role="alert">${esc(warning)}</span>
+      ${isCustomer ? '' : '<span class="identifier-status" role="status"></span>'}
   </div></dd></div>`;
 }
 function normalizedContactText(value) {
