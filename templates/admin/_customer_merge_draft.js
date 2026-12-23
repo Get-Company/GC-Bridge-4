@@ -1,6 +1,42 @@
 // Unsaved changes belong to one result, independent of pagination and other customers.
 const mergeDrafts = new Map();
-const savingCustomers = new Set();
+const savingCustomers = new Map();
+
+// Keep progress outside inert rows, which are replaced while the sources reload.
+function showSaveProgress() {
+  document.getElementById('merge-save-progress').innerHTML = Array.from(savingCustomers,
+    ([nr,message]) => `<div>Kunde ${esc(nr)} · ${esc(message)}</div>`).join('');
+}
+
+function startCustomerSave(nr, selector, message) {
+  savingCustomers.set(nr,message);
+  showSaveProgress();
+  const row = document.getElementById('row-' + nr);
+  row.inert = true;
+  row.setAttribute('aria-busy','true');
+  for (const button of row.querySelectorAll(selector)) button.setAttribute('aria-busy','true');
+}
+
+async function finishCustomerSave(nr, newNr, refresh, options) {
+  try {
+    if (refresh) {
+      clearCustomerDraft(nr);
+      savingCustomers.delete(nr);
+      savingCustomers.set(newNr,'Daten werden neu geladen …');
+      showSaveProgress();
+      await refetchRow(nr,newNr,options);
+    }
+  } finally {
+    savingCustomers.delete(newNr);
+    showSaveProgress();
+    const row = document.getElementById('row-' + newNr);
+    if (row) {
+      row.inert = false;
+      row.removeAttribute('aria-busy');
+      renderRowCells(newNr);
+    }
+  }
+}
 
 function customerDraft(nr) {
   if (!mergeDrafts.has(nr)) mergeDrafts.set(nr, {links:{}, roles:{}, contacts:{}, account:{}, copies:{}});
@@ -271,7 +307,7 @@ async function saveMicrotechCard({erpNr:nr, addressId:ans, contactId:asp}) {
   try { body = contactUpdate(nr,ans,choice,local); }
   catch (error) { return alert(error.message); }
   if (!confirmContactChanges(nr,[{endpoint:'update-ids',body}])) return;
-  return saveSingleCard(nr,`[data-save-contact="${ans}-${asp}"]`,async () => {
+  return saveSingleCard(nr,`[data-save-contact="${ans}-${asp}"]`,'Microtech speichert den Standardansprechpartner …',async () => {
     // Send the persisted mapping as the concurrency check. No preliminary Bridge write.
     const result = await postMergeAssignment('update-ids',body);
     const postal = row.microtech.addresses.find(a=>String(a.ans_nr)===ans);
@@ -443,7 +479,7 @@ async function saveBridgeCard(nr, key) {
   }
   if (key === 'account' && draft.account['django.erp_nr'] &&
       !confirm('Die Kundennummer ändern und die bisherigen ERP-Zuordnungen lösen?')) return;
-  return saveSingleCard(nr,`[data-save-card="${key}"]`,async () => {
+  return saveSingleCard(nr,`[data-save-card="${key}"]`,'Bridge speichert die Änderungen …',async () => {
     for (const {endpoint,body} of plan.steps) {
       const result = await postMergeAssignment(endpoint,body);
       if (body.action === 'save_address_link_batch') {
@@ -463,13 +499,8 @@ async function saveBridgeCard(nr, key) {
   });
 }
 
-async function saveSingleCard(nr, selector, save) {
-  const root = document.getElementById('row-' + nr);
-  const button = root.querySelector?.(selector);
-  if (button) button.previousElementSibling.textContent = 'Wird gespeichert …';
-  savingCustomers.add(nr);
-  root.inert = true;
-  root.setAttribute('aria-busy','true');
+async function saveSingleCard(nr, selector, message, save) {
+  startCustomerSave(nr,selector,message);
   let newNr = nr, saved = false;
   try {
     newNr = (await save()) ?? nr;
@@ -477,18 +508,10 @@ async function saveSingleCard(nr, selector, save) {
   } catch (error) {
     alert(error.message);
   } finally {
-    savingCustomers.delete(nr);
-    root.inert = false;
-    root.removeAttribute('aria-busy');
-    if (newNr !== nr) {
-      clearCustomerDraft(nr);
-      await refetchRow(nr,newNr);
-    } else {
-      renderRowCells(nr);
-      if (saved) {
-        const button = document.getElementById('row-' + nr).querySelector?.(selector);
-        if (button) button.previousElementSibling.textContent = 'Gespeichert';
-      }
+    await finishCustomerSave(nr,newNr,newNr !== nr);
+    if (saved && newNr === nr) {
+      const button = document.getElementById('row-' + nr).querySelector?.(selector);
+      if (button) button.previousElementSibling.textContent = 'Gespeichert';
     }
   }
 }
@@ -506,13 +529,14 @@ async function saveCustomerDraft(nr) {
   try { plan = buildDraftPlan(nr); }
   catch (error) { alert(error.message); return; }
   if (!confirmContactChanges(nr,plan.steps)) return;
-  const root = document.getElementById('row-' + nr);
-  savingCustomers.add(nr);
-  root.inert = true;
-  root.setAttribute('aria-busy','true');
+  startCustomerSave(nr,'.merge-save-all','Änderungen werden gespeichert …');
   let completed = 0, newNr = nr, refresh = false, keepShopware = false;
   try {
     for (const {endpoint,body} of plan.steps) {
+      if (plan.steps.length > 1) {
+        savingCustomers.set(nr,`Speichern · Schritt ${completed + 1} von ${plan.steps.length} …`);
+        showSaveProgress();
+      }
       const result = await postMergeAssignment(endpoint,body);
       completed++;
       if (body.action==='update_erp_nr') newNr = result.new_erp_nr || body.value;
@@ -531,12 +555,6 @@ async function saveCustomerDraft(nr) {
     const note = completed ? completed + ' Speicherschritt(e) ausgeführt. ' : 'Änderungen können bereits übernommen sein. ';
     alert((refresh ? 'Speichern unterbrochen. ' + note + 'Der aktuelle Stand wird neu geladen. ' : '') + error.message);
   } finally {
-    savingCustomers.delete(nr);
-    root.inert = false;
-    root.removeAttribute('aria-busy');
-    if (refresh) {
-      clearCustomerDraft(nr);
-      await refetchRow(nr,newNr,{reloadShopware:!keepShopware && newNr===nr});
-    }
+    await finishCustomerSave(nr,newNr,refresh,{reloadShopware:!keepShopware && newNr===nr});
   }
 }

@@ -451,12 +451,13 @@ function shopwareAddressTools(address) {
 function comparisonAddressCard(nr, sysKey, address) {
   const groupId = `addr-group-${nr}-${sysKey}`;
   const choiceId = isContactPreview() ? '' : addressChoiceId(sysKey, address);
-  const choiceLabel = `Adresse ${choiceId} in ${sysKey} markieren`;
+  const choiceLabel = `Adresse ${choiceId} in ${sysKey === 'django' ? 'GC-Bridge' : 'SW6'} zum Löschen markieren`;
+  const markedForDeletion = choiceId !== '' && addressSelection(nr, sysKey).has(choiceId);
   const checkbox = choiceId !== ''
     ? `<input type="checkbox" value="${esc(choiceId)}" class="rounded mt-0.5 addr-cb-${groupId}"
         aria-label="${esc(choiceLabel)}" title="${esc(choiceLabel)}"
         onchange="toggleAddr(this, '${esc(nr)}', '${sysKey}')"
-        ${addressSelection(nr, sysKey).has(choiceId) ? 'checked' : ''} style="flex-shrink:0">`
+        ${markedForDeletion ? 'checked' : ''} style="flex-shrink:0">`
     : '';
   const mappings = sysKey === 'shopware'
     ? shopwareAddressTools(address)
@@ -468,6 +469,11 @@ function comparisonAddressCard(nr, sysKey, address) {
   return `<article class="comparison-address-card ${contactCardClass(address)}${sysKey==='django' && mergeDrafts.get(nr)?.links[address.id] ? ' merge-edited' : ''}" data-system="${esc(sysKey)}"
       data-street="${esc(address.street || '')}" data-address-id="${esc(sysKey === 'microtech' ? address.microtechAddressNumber : address.id)}"
       data-contact-id="${esc(address.contacts?.[0]?.microtechContactNumber ?? '')}" data-erp-nr="${esc(nr)}">
+    ${markedForDeletion ? `<div class="address-delete-notice" role="status">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5"/><path d="M5.3 5.3 18.7 18.7"/>
+      </svg>Adresse soll gelöscht werden
+    </div>` : ''}
     ${addressTransferArrows(nr, sysKey, address)}${contactNotice(address)}
     <div class="contact-content min-w-0">
       ${contactRoleBadges(address)}

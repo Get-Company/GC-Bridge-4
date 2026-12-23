@@ -1382,6 +1382,7 @@ function swMergeSelection() {
 
 function setShopwareMergeBusy(busy) {
   swMergeBusy = busy;
+  document.getElementById('sw-merge-modal').setAttribute('aria-busy',String(busy));
   ['sw-merge-keep', 'sw-merge-delete'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.disabled = busy || !!swMergePending;

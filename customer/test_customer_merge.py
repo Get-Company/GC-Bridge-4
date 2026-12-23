@@ -2536,7 +2536,8 @@ let searchData = {};
 const element = id => {
   if (!elements.has(id)) elements.set(id, {
     value: '', innerHTML: '', disabled: false, open: false, hidden: false, listeners: {},
-    setAttribute() {}, removeAttribute() {},
+    attributes: {}, querySelectorAll() { return []; },
+    setAttribute(key,value) { this.attributes[key]=value; }, removeAttribute(key) { delete this.attributes[key]; },
     addEventListener(name, handler) { this.listeners[name] = handler; },
     showModal() { this.open = true; },
     close() { this.open = false; this.listeners.close?.(); },
@@ -2702,6 +2703,65 @@ assert.ok(d.account['shopware.customerNumber']);
 assert.ok(d.links[8]);
 assert.equal(getRefreshCount(),0);
 assert.ok(hasMergeEdits(nr));
+''')
+
+    def test_save_progress_tracks_independent_cards_and_clears_after_error(self):
+        self.run_js(r'''
+const nr='10001', other='10002';
+searchData[nr]={microtech:{erp_nr:nr,addresses:[{ans_nr:4,contacts:[{asp_nr:0,is_default:false}]}]}};
+searchData[other]={django:{id:5,addresses:[]}};
+stageContact({dataset:{erpNr:nr,ansNr:'4',aspNr:'0'}});
+customerDraft(other).account.name={system:'django',field:'name',value:'Firma'};
+const pending=[];
+setNextResponse(()=>new Promise(resolve=>pending.push(resolve)));
+const row=document.getElementById('row-'+nr), button=document.getElementById('contact-button');
+row.querySelectorAll=selector=>{
+  assert.equal(selector,'[data-save-contact="4-0"]');
+  return [button];
+};
+const progress=()=>document.getElementById('merge-save-progress').innerHTML;
+const contact=saveMicrotechCard({erpNr:nr,addressId:'4',contactId:'0'});
+const account=saveBridgeCard(other,'account');
+assert.equal(button.attributes['aria-busy'],'true');
+assert.equal(row.inert,true);
+assert.match(progress(),/10001 · Microtech/);
+assert.match(progress(),/10002 · Bridge/);
+pending[1]({ok:true,json:async()=>({new_name:'Firma'})});
+await account;
+assert.doesNotMatch(progress(),/10002/);
+assert.match(progress(),/10001/);
+pending[0]({ok:false,json:async()=>({error:'Microtech antwortet nicht'})});
+await assert.rejects(contact,/antwortet nicht/);
+assert.equal(progress(),'');
+assert.equal(row.inert,false);
+assert.equal(row.attributes['aria-busy'],undefined);
+assert.ok(hasMergeEdits(nr));
+''')
+
+    def test_bulk_spinner_stays_visible_through_steps_and_reload(self):
+        self.run_js(r'''
+const nr='10001', local={id:1,erp_ans_nr:0,erp_asp_nr:0};
+searchData[nr]={django:{id:5,addresses:[local]}};
+setDraftLink(nr,local,{...linkValues(local),asp_nr:1});
+customerDraft(nr).account.name={system:'django',field:'name',value:'Firma'};
+confirmCustomerDraft=async ()=>'save';
+const progress=()=>document.getElementById('merge-save-progress').innerHTML;
+const messages=[];
+setNextResponse(async()=>{messages.push(progress());return {ok:true,json:async()=>({})};});
+let release;
+const reloadStarted=new Promise(start=>{
+  refetchRow=()=>new Promise(done=>{release=done;start();});
+});
+const save=saveCustomerDraft(nr);
+await reloadStarted;
+assert.match(messages[0],/Schritt 1 von 2/);
+assert.match(messages[1],/Schritt 2 von 2/);
+assert.match(progress(),/Daten werden neu geladen/);
+assert.ok(savingCustomers.has(nr));
+release();
+await save;
+assert.equal(progress(),'');
+assert.ok(!savingCustomers.has(nr));
 ''')
 
     def test_numeric_postal_and_contact_order_ignores_role_and_default(self):
@@ -3734,6 +3794,30 @@ assert.ok(!unlinked.includes('data-contact-id="53"'));
 assert.ok(elements.get('row-10001').outerHTML.includes('data-contact-id="53"'));
 ''')
 
+    def test_deletion_notice_is_scoped_to_marked_cards(self):
+        self.run_js(r'''
+const nr='10001';
+searchData[nr]={
+  shopware:{addresses:[{id:'a'},{id:'b'}]},
+  django:{addresses:[{id:11,api_id:'a',erp_ans_nr:0,erp_asp_nr:0},{id:12,api_id:'b'}]},
+  microtech:{addresses:[{ans_nr:0,contacts:[{asp_nr:0,is_default:true}]}]},
+};
+const marked=()=>[...renderComparisonRow(nr).matchAll(/<article [^>]+>[\s\S]*?<\/article>/g)]
+  .map(m=>m[0]).filter(card=>card.includes('Adresse soll gelöscht werden'));
+assert.equal(marked().length,0);
+toggleAddr({checked:true,value:'11'},nr,'django');
+assert.equal(marked().length,1);
+assert.match(marked()[0],/data-system="django"[^>]*data-address-id="11"/);
+assert.match(marked()[0],/address-delete-notice[\s\S]*<circle[\s\S]*<path/);
+toggleAllAddr({checked:true},nr,'shopware');
+assert.equal(marked().length,3);
+toggleAddr({checked:false,value:'11'},nr,'django');
+assert.ok(marked().every(card=>card.includes('data-system="shopware"')));
+toggleAllAddr({checked:false},nr,'shopware');
+assert.equal(marked().length,0);
+assert.equal(networkCalls.length,0);
+''')
+
     def test_only_secondary_addresses_can_be_marked_for_deletion(self):
         self.run_js(r'''
 const nr = '60041';
@@ -3765,6 +3849,7 @@ assert.ok(html.includes('0/1'));
 assert.ok(html.includes('postal-person-check'));
 row.microtech.addresses[2].is_shipping = true;
 html = renderComparisonRow(nr);
+assert.ok(!html.includes('Adresse soll gelöscht werden'));
 assert.ok(!html.includes('addr-cb-addr-group-'));
 assert.ok(!html.includes('Markierte löschen'));
 assert.ok(!html.includes('Alle Nebenadressen markieren'));

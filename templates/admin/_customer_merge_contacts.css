@@ -272,5 +272,56 @@
 #merge-save-dialog [value=discard] { color:#9e3434; padding:.5rem; }
 .comparison-matrix .merge-edited, .comparison-matrix [data-staged=true],
 .comparison-matrix [aria-pressed=true], .comparison-matrix [data-pending] { outline:2px solid #d29529; outline-offset:-2px; }
-.comparison-address-card:has(input[class*="addr-cb-"]:checked) { outline:2px solid #dc4545; outline-offset:-2px; background:#ef444415; }
+.comparison-address-cell .comparison-address-card:has(> .address-delete-notice) {
+  margin-top:.5rem;
+  outline:2px solid #dc4545;
+  outline-offset:-2px;
+  background:#fff5f5;
+}
+.dark .comparison-address-cell .comparison-address-card:has(> .address-delete-notice) { background:#381e28; }
+.address-delete-notice {
+  position:relative;
+  align-self:center;
+  display:flex;
+  align-items:center;
+  gap:.4rem;
+  box-sizing:border-box;
+  max-width:calc(100% - 1rem);
+  margin:-.875rem 0 .35rem;
+  padding:.3rem .7rem;
+  border-radius:.85rem;
+  background:#b42327;
+  color:white;
+  font:650 .78rem/1.35 system-ui,sans-serif;
+  text-align:center;
+  text-wrap:balance;
+}
+.address-delete-notice svg { flex:none; }
+@container (max-width: 11rem) {
+  .address-delete-notice { max-width:calc(100% - .5rem); gap:.2rem; padding-inline:.25rem; font-size:.72rem; }
+}
 [id^="row-"][aria-busy=true] { opacity:.65; }
+#merge-save-progress {
+  position:fixed; z-index:1000; bottom:1.5rem; left:50%; transform:translateX(-50%);
+  width:max-content; max-width:calc(100vw - 2rem); pointer-events:none;
+  display:grid; gap:.45rem;
+}
+#merge-save-progress > div {
+  display:flex; align-items:center; gap:.7rem; padding:.75rem 1rem; border-radius:.65rem;
+  background:#103f40; color:white; box-shadow:0 4px 18px #0f172a40;
+  font-size:.9rem; font-weight:600; line-height:1.4;
+}
+#merge-save-progress > div::before,
+.bridge-card-save button[aria-busy=true]::before,
+.merge-save-all[aria-busy=true]::before,
+#sw-merge-modal[aria-busy=true] .merge-dialog-header h2::before {
+  content:""; display:inline-block; flex:none; width:1em; height:1em; box-sizing:border-box;
+  border:2px solid currentColor; border-right-color:transparent; border-radius:50%;
+  vertical-align:-.12em; margin-right:.45em; animation:merge-save-spin .8s linear infinite;
+}
+#merge-save-progress > div::before { width:1.25rem; height:1.25rem; margin:0; color:#83f5db; }
+@keyframes merge-save-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion:reduce) {
+  #merge-save-progress > div::before, .bridge-card-save button[aria-busy=true]::before,
+  .merge-save-all[aria-busy=true]::before, #sw-merge-modal[aria-busy=true] .merge-dialog-header h2::before { animation:none; }
+}
