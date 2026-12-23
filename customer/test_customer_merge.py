@@ -2192,6 +2192,47 @@ class CustomerMergeDjangoMutationViewTest(SimpleTestCase):
             link(0)
             client.update_contact_person.assert_called_once_with(10001, 2, 0, {"isDefault": True})
 
+    @patch("microtech.services.microtech_connection")
+    @patch("customer.services.customer_merge.Address")
+    def test_direct_contact_change_on_shipping_address_never_moves_roles(self, addresses, connection):
+        local = addresses.objects.select_related.return_value.select_for_update.return_value.filter.return_value.first.return_value
+        local.customer.erp_nr = "10001"
+        local.is_shipping = True
+        local.erp_ans_nr, local.erp_asp_nr = 0, 1
+        local.first_name, local.last_name = "Eva", ""
+        local.name1, local.name2, local.email, local.phone = "Firma", "", "", ""
+        addresses.objects.filter.return_value.exclude.return_value.exists.return_value = False
+        client = connection.return_value.__enter__.return_value
+
+        def snapshot(selected):
+            return {"customer": {"customerNumber": "10001", "defaultShippingAddressNumber": 0, "addresses": [
+                {"addressSubNumber": 0, "street": "Weg 1", "contacts": [
+                    {"contactNumber": 0, "firstName": "Ada", "isDefault": selected == 0},
+                    {"contactNumber": 1, "firstName": "Eva", "isDefault": selected == 1},
+                ]},
+            ]}}
+
+        confirmation = {
+            "confirmed": True, "erp_nr": "10001", "standard_postal": True, "contact_only": True,
+            "set_standard_contact": True, "adopt_person": True, "bridge_person": ["Eva", ""],
+            "previous": {"ans_nr": 0, "asp_nr": 1}, "postal": ["Weg 1", "", ""],
+            "defaults": [1], "person": ["Ada", ""],
+        }
+        client.request_customer.side_effect = [snapshot(1), snapshot(0)]
+        service = CustomerIdUpdateService()
+        with patch.object(service, "update_microtech_address_mapping", return_value={"ans_nr": 0, "asp_nr": 0}) as update:
+            result = service.confirm_microtech_assignment.__wrapped__(
+                service, address_id=10, ans_nr=0, asp_nr=0, confirmation=confirmation,
+            )
+        update.assert_called_once_with(10, 0, 0)
+        self.assertEqual(result["bridge_contact"]["first_name"], "Ada")
+        self.assertEqual(client.method_calls, [
+            call.request_customer("10001"),
+            call.update_contact_person(10001, 0, 1, {"isDefault": False}),
+            call.update_contact_person(10001, 0, 0, {"isDefault": True}),
+            call.request_customer("10001"),
+        ])
+
     def test_bridge_defaults_require_confirmation_and_address_permission(self):
         from customer.views import customer_set_address_default_api
 
@@ -2565,9 +2606,9 @@ searchData[nr] = {
 };
 const groups = addressComparisonGroups(nr);
 assert.equal(groups.length,2);
-assert.equal(groups[0].detail,'AnsNr 0 · AnspNr 1');
-assert.ok(groups[0].agreement);
-assert.equal(groups[1].detail,'AnsNr 0 · AnspNr 0');
+assert.equal(groups[0].detail,'AnsNr 0 · AnspNr 0');
+assert.equal(groups[1].detail,'AnsNr 0 · AnspNr 1');
+assert.ok(groups[1].agreement);
 for (const g of groups) {
   const i = g.django[0].microtechContactNumber;
   for (const key of ['django','shopware','microtech']) {
@@ -2608,12 +2649,12 @@ const groups = addressComparisonGroups(nr);
 assert.equal(groups.length,3);
 assert.equal(groups[0].django.length,0);
 assert.equal(groups[0].detail,'AnsNr 0 · AnspNr 0');
-assert.equal(groups[1].django[0].id,2);
-assert.equal(groups[1].detail,'AnsNr 0 · AnspNr —');
-assert.equal(groups[2].django[0].id,1);
-assert.equal(groups[2].microtech.length,0);
-assert.match(groups[2].detail,/AnspNr 7 · nicht in Microtech gefunden/);
-assert.doesNotMatch(renderContactGroups(nr,[groups[1]]),/data-transfer="from-microtech"/);
+assert.equal(groups[2].django[0].id,2);
+assert.equal(groups[2].detail,'AnsNr 0 · AnspNr —');
+assert.equal(groups[1].django[0].id,1);
+assert.equal(groups[1].microtech.length,0);
+assert.match(groups[1].detail,/AnspNr 7 · nicht in Microtech gefunden/);
+assert.doesNotMatch(renderContactGroups(nr,[groups[2]]),/data-transfer="from-microtech"/);
 assert.equal(availableAddressIds(nr,'microtech').length,0);
 ''')
 
@@ -2624,7 +2665,7 @@ const first={id:7,api_id:'',erp_ans_nr:0,erp_asp_nr:0};
 const second={id:8,api_id:'',erp_ans_nr:0,erp_asp_nr:1};
 const row=searchData[nr]={django:{id:5,addresses:[first,second,{id:9}]},shopware:{id:'b'.repeat(32)}};
 const initial=renderComparisonRow(nr);
-assert.equal((initial.match(/>Karte speichern</g)||[]).length,3);
+assert.equal((initial.match(/>speichern</g)||[]).length,3);
 assert.equal((initial.match(/>Konto speichern</g)||[]).length,1);
 assert.equal((initial.match(/>Alles speichern</g)||[]).length,2);
 assert.match(bridgeSaveButton(nr,7),/disabled/);
@@ -2661,6 +2702,125 @@ assert.ok(d.account['shopware.customerNumber']);
 assert.ok(d.links[8]);
 assert.equal(getRefreshCount(),0);
 assert.ok(hasMergeEdits(nr));
+''')
+
+    def test_numeric_postal_and_contact_order_ignores_role_and_default(self):
+        self.run_js(r'''
+const nr='10001';
+searchData[nr]={
+  shopware:{addresses:[{id:'sw',is_shipping:true}]},
+  django:{addresses:[{id:7,erp_ans_nr:10,erp_asp_nr:1,is_shipping:true},{id:8}]},
+  microtech:{addresses:[
+    {ans_nr:10,is_shipping:true,contacts:[{asp_nr:1,is_default:true}]},
+    {ans_nr:2,contacts:[{asp_nr:10,is_default:true},{asp_nr:2},{asp_nr:0}]},
+    {ans_nr:0,contacts:[]},
+  ]},
+};
+const details=()=>addressComparisonGroups(nr,{[nr]:projectedCustomer(nr)}).map(g=>g.detail);
+const expected=['AnsNr 0 · AnspNr —','AnsNr 2 · AnspNr 0','AnsNr 2 · AnspNr 2',
+  'AnsNr 2 · AnspNr 10','AnsNr 10 · AnspNr 1','noch nicht zugeordnet','noch nicht zugeordnet'];
+assert.deepEqual(details(),expected);
+stageContact({dataset:{erpNr:nr,ansNr:'2',aspNr:'0'}});
+assert.deepEqual(details(),expected);
+''')
+
+    def test_contact_switch_requires_confirmation_before_any_card_or_bulk_write(self):
+        self.run_js(r'''
+const nr='10001', card={erpNr:nr,addressId:'0',contactId:'0'};
+const local={id:7,erp_ans_nr:0,erp_asp_nr:1,first_name:'Eva'};
+const postal={ans_nr:0,street:'Weg 1',contacts:[
+  {asp_nr:1,first_name:'Eva',is_default:true},{asp_nr:0,first_name:'Ada',is_default:false}]};
+searchData[nr]={django:{id:5,addresses:[local]},microtech:{erp_nr:nr,addresses:[postal]}};
+stageContact({dataset:{erpNr:nr,ansNr:'0',aspNr:'0'}});
+const prompts=[];
+confirm=message=>{prompts.push(message);return false;};
+confirmCustomerDraft=async ()=>'save';
+await saveMicrotechCard(card);
+await saveCustomerDraft(nr);
+assert.equal(prompts.length,2);
+assert.equal(prompts[0],prompts[1]);
+assert.match(prompts[0],/AnsNr 0 · Weg 1\nEva \(AnspNr 1\) → Ada \(AnspNr 0\)/);
+assert.equal(networkCalls.length,0);
+assert.equal(local.erp_asp_nr,1);
+assert.equal(customerDraft(nr).contacts[0].asp_nr,0);
+assert.equal(customerDraft(nr).links[7].asp_nr,0);
+assert.ok(!savingCustomers.has(nr));
+confirm=()=>true;
+setNextResponse(async()=>({ok:true,json:async()=>({ans_nr:0,asp_nr:0,bridge_contact:{first_name:'Ada'}})}));
+await saveMicrotechCard(card);
+assert.equal(networkCalls.length,1);
+assert.ok(!hasMergeEdits(nr));
+assert.ok(postal.contacts[1].is_default);
+''')
+
+    def test_direct_contact_save_keeps_other_drafts_and_rebases_sw_edit(self):
+        self.run_js(r'''
+const nr='10001', card={erpNr:nr,addressId:'0',contactId:'0'};
+const local={id:7,erp_ans_nr:0,erp_asp_nr:1,api_id:'a'.repeat(32),first_name:'Eva',is_shipping:true};
+const postal={ans_nr:0,is_shipping:true,contacts:[
+  {asp_nr:1,first_name:'Eva',is_default:true},{asp_nr:0,first_name:'Ada',is_default:false}]};
+searchData[nr]={django:{id:5,addresses:[local,{id:8}]},microtech:{erp_nr:nr,addresses:[
+  postal,{ans_nr:2,contacts:[{asp_nr:5,is_default:false}]}]}};
+assert.match(renderComparisonRow(nr),/data-save-contact="0-0"[^>]*disabled>speichern</);
+setDraftLink(nr,local,{...linkValues(local),api_id:'b'.repeat(32)});
+stageContact({dataset:{erpNr:nr,ansNr:'0',aspNr:'0'}});
+stageContact({dataset:{erpNr:nr,ansNr:'2',aspNr:'5'}});
+const draft=customerDraft(nr);
+draft.account.name={system:'django',field:'name',value:'Firma'};
+draft.roles.billing=7;
+addressSelection(nr,'django').add('8');
+const html=renderComparisonRow(nr);
+assert.match(html,/data-save-contact="0-0"[^>]*>speichern</);
+assert.doesNotMatch(html,/data-save-contact="0-0"[^>]*disabled/);
+assert.match(html,/data-save-contact="0-1"[^>]*disabled/);
+await saveMicrotechCard({...card,contactId:'1'});
+assert.equal(networkCalls.length,0);
+setNextResponse(async()=>({ok:true,json:async()=>({ans_nr:0,asp_nr:0,bridge_contact:{first_name:'Ada'}})}));
+await Promise.all([saveMicrotechCard(card),saveMicrotechCard(card)]);
+assert.equal(networkCalls.length,1);
+const body=networkCalls[0].body;
+assert.equal(body.action,'update_microtech_address_mapping');
+assert.equal(body.address_id,7);
+assert.equal(body.asp_nr,0);
+assert.equal(body.confirmation.previous.asp_nr,1);
+assert.equal(body.confirmation.set_standard_contact,true);
+assert.deepEqual([...body.confirmation.defaults],[1]);
+assert.equal(local.first_name,'Ada');
+assert.equal(local.erp_asp_nr,0);
+assert.equal(local.api_id,'a'.repeat(32));
+assert.equal(draft.links[7].previous.asp_nr,0);
+assert.equal(draft.links[7].api_id,'b'.repeat(32));
+assert.equal(draft.contacts[0],undefined);
+assert.equal(draft.contacts[2].asp_nr,5);
+assert.equal(draft.roles.billing,7);
+assert.ok(draft.account.name);
+assert.ok(addressSelection(nr,'django').has('8'));
+assert.deepEqual(postal.contacts.map(p=>p.is_default),[false,true]);
+assert.match(renderComparisonRow(nr),/data-save-contact="0-0"[^>]*disabled/);
+assert.equal(getRefreshCount(),0);
+''')
+
+    def test_microtech_card_optional_clear_rejects_deletion_and_retains_failed_draft(self):
+        self.run_js(r'''
+const nr='10001', card={erpNr:nr,addressId:'2',contactId:'0'};
+const person={asp_nr:0,is_default:true};
+searchData[nr]={microtech:{erp_nr:nr,addresses:[{ans_nr:2,contacts:[person]}]}};
+stageContact({dataset:{erpNr:nr,ansNr:'2',aspNr:'0'}});
+addressSelection(nr,'microtech').add('2');
+await assert.rejects(saveMicrotechCard(card),/Löschen/);
+assert.equal(networkCalls.length,0);
+addressSelection(nr,'microtech').clear();
+setNextResponse(async()=>({ok:false,json:async()=>({error:'Standard hat sich geändert'})}));
+await assert.rejects(saveMicrotechCard(card),/Standard hat sich geändert/);
+assert.ok(customerDraft(nr).contacts[2].clear);
+assert.ok(person.is_default);
+assert.ok(!savingCustomers.has(nr));
+setNextResponse(async()=>({ok:true,json:async()=>({asp_nr:null})}));
+await saveMicrotechCard(card);
+assert.equal(networkCalls[1].body.action,'set_microtech_standard_contact');
+assert.equal(networkCalls[1].body.confirmation.clear,true);
+assert.equal(person.is_default,false);
+assert.ok(!hasMergeEdits(nr));
 ''')
 
     def test_rejected_card_save_keeps_changes_and_prevents_cross_card_side_effects(self):
@@ -3549,7 +3709,7 @@ assert.equal((html.match(/comparison-address-cell/g) || []).length, 300);
 assert.ok(html.includes('Weitere 20 von 20 Adresszuordnungen anzeigen'));
 ''')
 
-    def test_selected_contact_and_actual_default_stay_on_the_first_page(self):
+    def test_numeric_order_is_applied_before_pagination_even_for_defaults(self):
         self.run_js(r'''
 searchData = {'10001': {
   django: {addresses: [{id: 5, first_name: 'Ada', erp_ans_nr: 0, erp_asp_nr: 54, is_shipping: true}]},
@@ -3559,9 +3719,9 @@ searchData = {'10001': {
   }))}]},
 }};
 const html = renderComparisonRow('10001');
-assert.ok(html.includes('data-contact-id="54"'));
-assert.ok(html.includes('data-asp-nr="53"'));
-assert.ok(html.includes('In microtech ist Grace Standard'));
+assert.ok(html.includes('data-contact-id="49"'));
+assert.ok(!html.includes('data-contact-id="54"'));
+assert.ok(!html.includes('data-asp-nr="53"'));
 assert.equal(addressComparisonGroups('10001').length,55);
 assert.equal((html.match(/postal-person-check/g)||[]).length, 50);
 searchData['10001'].django.addresses = [];
@@ -3570,7 +3730,8 @@ const unlinked = renderComparisonRow('10001');
 assert.equal((unlinked.match(/postal-person-check/g)||[]).length, 50);
 showMoreAddressGroups({dataset:{erpNr:'10001'}});
 assert.equal((elements.get('row-10001').outerHTML.match(/postal-person-check/g)||[]).length, 55);
-assert.ok(unlinked.includes('data-contact-id="53"'));
+assert.ok(!unlinked.includes('data-contact-id="53"'));
+assert.ok(elements.get('row-10001').outerHTML.includes('data-contact-id="53"'));
 ''')
 
     def test_only_secondary_addresses_can_be_marked_for_deletion(self):

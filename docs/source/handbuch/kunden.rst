@@ -220,8 +220,8 @@ Suchen Sie nun **Gartenweg 8 in der mittleren Spalte**. Im Beispiel heißt
 dieser Eintrag **Nina Beispiel – Gartenweg 8**, damit er von der
 Musterstraße unterscheidbar ist. Unter **SW6-Adress-ID** steht noch eine
 andere Kennung: **019a1bb087fa72d6bc3e9a5148f026d7**. Ersetzen Sie diese durch die
-gerade kopierte vollständige Kennung aus dem Shop. Klicken Sie auf
-**Speichern direkt neben diesem Feld**.
+gerade kopierte vollständige Kennung aus dem Shop. Klicken Sie unten auf
+der GC-Bridge-Karte auf **speichern**.
 
 .. figure:: ../_static/handbuch/kunden/12_adress_id_uebernehmen.jpg
    :alt: Die vollständige Shop-Adress-ID ist bei Gartenweg 8 in der mittleren Spalte eingetragen
@@ -285,8 +285,21 @@ Zeigt die Auswahl mehrere Einträge nur als **Nina Beispiel**, prüfen Sie
 zuerst deren Anschriften in der Mitte. Wählen Sie nicht allein nach dem
 Namen. Alternativ können Sie bei der geprüften GC-Bridge-Adresse die rechts
 angezeigten Werte **7** und **2** in **AnsNr** und **AnspNr** eintragen und
-auf **Speichern direkt neben diesen beiden Zahlen** klicken. Für Ninas
+unten auf der GC-Bridge-Karte auf **speichern** klicken. Für Ninas
 Beispiel genügt einer dieser beiden Wege.
+
+**Standardansprechpartner in Microtech speichern**
+
+Die Zeilen sind aufsteigend nach **AnsNr** und innerhalb jeder Anschrift
+nach **AnspNr** sortiert. Setzen Sie in der Spalte **Microtech** das Häkchen
+bei der gewünschten Person und klicken Sie auf derselben Karte auf
+**speichern**. Wenn Sie den Standard wechseln, prüfen Sie den bisherigen
+und den neuen Ansprechpartner und bestätigen Sie den Wechsel. Diese
+Rückfrage erscheint auch bei **Alles speichern**. Die Bridge
+setzt die Person sofort als einzigen Standard dieser Anschrift in Microtech
+und prüft das Ergebnis. Bei eindeutiger Zuordnung übernimmt sie die
+Kontaktperson auch in die passende GC-Bridge-Adresse. Andere Änderungen
+bleiben vorgemerkt.
 
 **5. Für Ninas nächste Lieferung den Gartenweg 8 wählen**
 

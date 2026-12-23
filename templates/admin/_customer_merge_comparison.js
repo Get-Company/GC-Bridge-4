@@ -200,6 +200,7 @@ function defaultContactList(nr, address) {
     <div class="postal-heading"><strong>Standardansprechpartner</strong><small data-saved="${status}">${status}</small></div>
     ${conflict ? `<p>${count ? 'Mehrere Kontakte markiert.' : 'Kein Standard gesetzt.'} Bitte eine Person wählen.</p>` : ''}
     <div class="postal-people">${choices}</div>
+    ${microtechSaveButton(nr, ans, address.contacts[0].microtechContactNumber)}
   </section>`;
 }
 
@@ -615,9 +616,11 @@ function addressComparisonGroups(nr, sourceData = searchData) {
   });
   compareContactGroups(groups, sources);
   protectStandardAddresses(groups);
-  const priority = group => group.django.some(contactRoles) || group.shopware.some(contactRoles) ? 0
-    : group.microtech.some(contactRoles) ? 1 : group.microtech[0]?.contacts[0]?.isDefault ? 2 : 3;
-  groups.sort((a, b) => priority(a) - priority(b));
+  // Sort whole rows before pagination. A change of default must not move the contact.
+  const number = value => valueForPair(value) === '' ? Number.MAX_SAFE_INTEGER : Number(value);
+  const ans = group => number((group.microtech[0] ?? group.django[0])?.microtechAddressNumber);
+  const asp = group => number(group.microtech[0]?.contacts[0]?.microtechContactNumber ?? group.django[0]?.microtechContactNumber);
+  groups.sort((a, b) => ans(a) - ans(b) || asp(a) - asp(b));
   return groups;
 }
 

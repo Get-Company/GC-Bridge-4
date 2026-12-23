@@ -33,7 +33,17 @@ function bridgeSaveButton(nr, key) {
   return `<div class="bridge-card-save"><small role="status"></small>
     <button type="button" data-admin-loader="off" data-save-card="${esc(key)}" title="${title}"
       onclick="saveBridgeCard(this.closest('[data-erp-nr]').dataset.erpNr, this.dataset.saveCard)"
-      ${disabled ? 'disabled' : ''}>${key === 'account' ? 'Konto speichern' : 'Karte speichern'}</button></div>`;
+      ${disabled ? 'disabled' : ''}>${key === 'account' ? 'Konto speichern' : 'speichern'}</button></div>`;
+}
+
+function microtechSaveButton(nr, ans, asp) {
+  const choice = mergeDrafts.get(nr)?.contacts[ans];
+  const disabled = !choice || choice.asp_nr !== asp || isRowLoading(nr) || savingCustomers.has(nr);
+  const title = 'Standardansprechpartner in Microtech und die zugehörige Bridge-Zuordnung speichern';
+  return `<div class="bridge-card-save"><small role="status"></small>
+    <button type="button" data-admin-loader="off" data-save-contact="${esc(ans)}-${esc(asp)}" title="${title}"
+      onclick="saveMicrotechCard(this.closest('article').dataset)"
+      ${disabled ? 'disabled' : ''}>speichern</button></div>`;
 }
 
 function linkValues(a) {
@@ -211,6 +221,71 @@ function confirmCustomerDraft(nr, hasDeletes) {
   });
 }
 
+function contactUpdate(nr, ans, choice, local) {
+  const postal = searchData[nr].microtech.addresses.find(a=>String(a.ans_nr)===ans);
+  const person = postal?.contacts.find(p=>p.asp_nr===choice.asp_nr);
+  if (!person) throw Error('Ansprechpartner nicht gefunden. Bitte neu laden.');
+  const confirmation = {confirmed:true,erp_nr:nr,ans_nr:Number(ans),asp_nr:choice.asp_nr,
+    person:assignmentName(person),defaults:postal.contacts.filter(p=>p.is_default).map(p=>p.asp_nr).sort((a,b)=>a-b),
+    postal:[postal.street,postal.postal_code,postal.city].map(v=>String(v||'').trim()),clear:choice.clear};
+  if (!choice.linkedId) return {action:'set_microtech_standard_contact',confirmation};
+  if (!local) throw Error('Bridge-Adresse nicht gefunden. Bitte neu laden.');
+  Object.assign(confirmation,{contact_only:true,set_standard_contact:true,standard_postal:Boolean(postal.is_shipping || postal.is_invoice),
+    previous:{ans_nr:local.erp_ans_nr ?? null,asp_nr:local.erp_asp_nr ?? null},bridge_person:assignmentName(local),adopt_person:true});
+  return {action:'update_microtech_address_mapping',address_id:local.id,ans_nr:Number(ans),asp_nr:choice.asp_nr,confirmation};
+}
+
+function confirmContactChanges(nr, steps) {
+  const changes = new Set();
+  const label = p => `${assignmentName(p).join(' ').trim() || 'Ohne Namen'} (AnspNr ${p.asp_nr})`;
+  function review({ans_nr,asp_nr,clear}) {
+    if (clear || asp_nr == null) return;
+    const postal = searchData[nr].microtech.addresses.find(a => a.ans_nr === ans_nr);
+    const next = postal?.contacts?.find(p => p.asp_nr === asp_nr);
+    const previous = postal?.contacts?.filter(p => p.is_default && p.asp_nr !== asp_nr);
+    if (!next || !previous?.length) return;
+    const address = [postal.street, postal.postal_code, postal.city].filter(Boolean).join(' ');
+    changes.add(`AnsNr ${ans_nr}${address ? ' · ' + address : ''}\n${previous.map(label).join(', ')} → ${label(next)}`);
+  }
+  for (const {endpoint,body} of steps) {
+    if (body.action === 'set_microtech_standard_contact' || body.action === 'update_microtech_address_mapping')
+      review(body.confirmation);
+    if (endpoint === 'set-address-default' && body.role === 'selection')
+      Object.values(body.targets).forEach(review);
+  }
+  return !changes.size || confirm(`Standardansprechpartner in Microtech für Kunde ${nr} wechseln?\n\n${[...changes].join('\n\n')}`);
+}
+
+async function saveMicrotechCard({erpNr:nr, addressId:ans, contactId:asp}) {
+  const draft = mergeDrafts.get(nr), choice = draft?.contacts[ans];
+  if (!choice || String(choice.asp_nr) !== asp || isContactPreview() || isRowLoading(nr) || savingCustomers.has(nr)) return;
+  if (addressSelection(nr,'microtech').has(ans) || (choice.linkedId && addressSelection(nr,'django').has(String(choice.linkedId))))
+    return alert('Diese Karte ist zum Löschen markiert. Bitte die Markierung zuerst entfernen.');
+  const row = searchData[nr];
+  const local = choice.linkedId && row.django.addresses.find(a=>a.id===choice.linkedId);
+  const link = draft.links[choice.linkedId];
+  const mapping = link || (local && linkValues(local));
+  if (choice.linkedId && (mapping?.ans_nr !== Number(ans) || mapping.asp_nr !== choice.asp_nr))
+    return alert('Bitte die Ansprechpartnerauswahl für Anschrift ' + ans + ' prüfen.');
+  let body;
+  try { body = contactUpdate(nr,ans,choice,local); }
+  catch (error) { return alert(error.message); }
+  if (!confirmContactChanges(nr,[{endpoint:'update-ids',body}])) return;
+  return saveSingleCard(nr,`[data-save-contact="${ans}-${asp}"]`,async () => {
+    // Send the persisted mapping as the concurrency check. No preliminary Bridge write.
+    const result = await postMergeAssignment('update-ids',body);
+    const postal = row.microtech.addresses.find(a=>String(a.ans_nr)===ans);
+    for (const p of postal.contacts) p.is_default = !choice.clear && p.asp_nr === choice.asp_nr;
+    if (local) {
+      Object.assign(local,result.bridge_contact,{erp_ans_nr:result.ans_nr,erp_asp_nr:result.asp_nr});
+      // Rebase any independent SW6 ID edit on the newly saved contact.
+      delete draft.links[local.id];
+      if (link) setDraftLink(nr,local,{...linkValues(local),api_id:link.api_id});
+    }
+    delete draft.contacts[ans];
+  });
+}
+
 function buildDraftPlan(nr, cardDraft = null) {
   const d = cardDraft || customerDraft(nr), original = searchData[nr], row = projectedCustomer(nr, d);
   const locals = row.django?.addresses || [], postals = original.microtech?.addresses || [];
@@ -272,22 +347,10 @@ function buildDraftPlan(nr, cardDraft = null) {
     return {steps};
   }
   for (const [ans,choice] of Object.entries(d.contacts)) {
-    const postal = postals.find(a=>String(a.ans_nr)===ans);
-    const person = postal?.contacts.find(p=>p.asp_nr===choice.asp_nr);
-    if (!person) throw Error('Ansprechpartner nicht gefunden. Bitte neu laden.');
-    const confirmation = {confirmed:true,erp_nr:nr,ans_nr:Number(ans),asp_nr:choice.asp_nr,
-      person:assignmentName(person),defaults:postal.contacts.filter(p=>p.is_default).map(p=>p.asp_nr).sort((a,b)=>a-b),
-      postal:[postal.street,postal.postal_code,postal.city].map(v=>String(v||'').trim()),clear:choice.clear};
-    if (!choice.linkedId) {
-      update({action:'set_microtech_standard_contact',confirmation});
-      continue;
-    }
     const a = locals.find(a=>a.id===choice.linkedId);
-    if (a.erp_ans_nr !== Number(ans) || a.erp_asp_nr !== choice.asp_nr)
+    if (choice.linkedId && (a?.erp_ans_nr !== Number(ans) || a.erp_asp_nr !== choice.asp_nr))
       throw Error('Bitte die Ansprechpartnerauswahl für Anschrift ' + ans + ' prüfen.');
-    Object.assign(confirmation,{contact_only:true,set_standard_contact:true,standard_postal:Boolean(postal.is_shipping || postal.is_invoice),
-      previous:{ans_nr:a.erp_ans_nr,asp_nr:a.erp_asp_nr},bridge_person:assignmentName(a),adopt_person:true});
-    update({action:'update_microtech_address_mapping',address_id:a.id,ans_nr:a.erp_ans_nr,asp_nr:a.erp_asp_nr,confirmation});
+    update(contactUpdate(nr,ans,choice,a));
   }
   const roles = Object.entries(d.roles);
   if (roles.length && canonicalShopwareId(row.django?.api_id) !== canonicalShopwareId(row.shopware?.id))
@@ -362,7 +425,7 @@ function bridgeCardDraft(nr, key) {
     if (addressSelection(nr,'django').has(String(key)))
       throw Error('Diese Karte ist zum Löschen markiert. Bitte die Markierung zuerst entfernen.');
     if (Object.values(d.contacts).some(choice => String(choice.linkedId) === String(key)))
-      throw Error('Die Zuordnung gehört zu einer Kontaktänderung. Bitte „Alles speichern“ verwenden.');
+      throw Error('Bitte den Standardansprechpartner in der Microtech-Spalte speichern oder „Alles speichern“ verwenden.');
     card.links[key] = d.links[key];
   }
   return card;
@@ -380,12 +443,7 @@ async function saveBridgeCard(nr, key) {
   }
   if (key === 'account' && draft.account['django.erp_nr'] &&
       !confirm('Die Kundennummer ändern und die bisherigen ERP-Zuordnungen lösen?')) return;
-  const root = document.getElementById('row-' + nr);
-  savingCustomers.add(nr);
-  root.inert = true;
-  root.setAttribute('aria-busy','true');
-  let newNr = nr, saved = false;
-  try {
+  return saveSingleCard(nr,`[data-save-card="${key}"]`,async () => {
     for (const {endpoint,body} of plan.steps) {
       const result = await postMergeAssignment(endpoint,body);
       if (body.action === 'save_address_link_batch') {
@@ -399,9 +457,22 @@ async function saveBridgeCard(nr, key) {
         const field = {update_django_name:'name',update_shopware_id:'api_id',update_erp_nr:'erp_nr'}[body.action];
         customer[field] = result['new_' + field] ?? body.value;
         delete draft.account['django.' + field];
-        if (field === 'erp_nr') newNr = customer.erp_nr;
+        if (field === 'erp_nr') return customer.erp_nr;
       }
     }
+  });
+}
+
+async function saveSingleCard(nr, selector, save) {
+  const root = document.getElementById('row-' + nr);
+  const button = root.querySelector?.(selector);
+  if (button) button.previousElementSibling.textContent = 'Wird gespeichert …';
+  savingCustomers.add(nr);
+  root.inert = true;
+  root.setAttribute('aria-busy','true');
+  let newNr = nr, saved = false;
+  try {
+    newNr = (await save()) ?? nr;
     saved = true;
   } catch (error) {
     alert(error.message);
@@ -415,7 +486,7 @@ async function saveBridgeCard(nr, key) {
     } else {
       renderRowCells(nr);
       if (saved) {
-        const button = document.getElementById('row-' + nr).querySelector?.('[data-save-card="' + key + '"]');
+        const button = document.getElementById('row-' + nr).querySelector?.(selector);
         if (button) button.previousElementSibling.textContent = 'Gespeichert';
       }
     }
@@ -434,6 +505,7 @@ async function saveCustomerDraft(nr) {
   let plan;
   try { plan = buildDraftPlan(nr); }
   catch (error) { alert(error.message); return; }
+  if (!confirmContactChanges(nr,plan.steps)) return;
   const root = document.getElementById('row-' + nr);
   savingCustomers.add(nr);
   root.inert = true;

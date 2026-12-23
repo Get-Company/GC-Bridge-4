@@ -1678,7 +1678,11 @@ class CustomerIdUpdateService(BaseService):
                 or confirmation.get("postal") != [_to_str(postal.get(k)) for k in ("street", "zipCode", "city")]
             ):
                 raise ValueError("Die microtech-Auswahl hat sich geändert. Bitte erneut prüfen.")
-            contact_only = confirmation.get("contact_only") is True and previous == {"ans_nr": ans_nr, "asp_nr": asp_nr}
+            contact_only = confirmation.get("contact_only") is True
+            if contact_only and previous["ans_nr"] not in (None, ans_nr):
+                raise ValueError("Die Anschrift wechselt ebenfalls. Bitte die Zuordnung prüfen und „Alles speichern“ verwenden.")
+            if contact_only and (contact is None or confirmation.get("set_standard_contact") is not True):
+                raise ValueError("Bitte den Standardansprechpartner bestätigen.")
             move = None if role or contact_only else self._reviewed_role_move(address, remote, ans_nr, asp_nr, confirmation)
 
             # Validate uniqueness before the first remote mutation. Local changes
@@ -1688,6 +1692,11 @@ class CustomerIdUpdateService(BaseService):
                 result = self.update_microtech_address_mapping(address_id, ans_nr, asp_nr)
             if contact:
                 self._adopt_selected_person(address, postal, contact, confirmation)
+                if contact_only:
+                    result["bridge_contact"] = {
+                        key: getattr(address, key)
+                        for key in ("first_name", "last_name", "name1", "name2", "email", "phone")
+                    }
             if move:
                 Upsert.set_default_address_pair(
                     client=client, erp_nr=erp_nr, shipping_ans_nr=move["is_shipping"],
