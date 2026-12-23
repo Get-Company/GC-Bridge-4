@@ -9,13 +9,13 @@ jobs:
   deploy:
     name: Deploy ${{ github.ref_name }}
     runs-on: [self-hosted, Linux, X64]
+    env:
+      DEPLOY_TAG: ${{ github.ref_name }}
+      APP_DIR: /home/buchner/deploy/GC-Bridge-4
 
     steps:
       - name: Deploy Docker Compose stack
         shell: bash
-        env:
-          DEPLOY_TAG: ${{ github.ref_name }}
-          APP_DIR: /home/buchner/deploy/GC-Bridge-4
         run: |
           set -euo pipefail
 
@@ -69,7 +69,8 @@ jobs:
           run_logged docker compose exec -T nginx nginx -t
           run_logged docker compose exec -T nginx nginx -s reload
 
-          mapfile -t compose_services < <(docker compose config --services)
+          services="$(docker compose config --services)"
+          mapfile -t compose_services <<< "$services"
           app_services=()
           for service in "${compose_services[@]}"; do
             if [ "$service" != "nginx" ] && [ "$service" != "db" ] && [ "$service" != "redis" ]; then
@@ -81,4 +82,29 @@ jobs:
           run_logged docker compose exec -T mcp python -c "import mcp_server.server; print('Running MCP import verified')"
           run_logged docker compose ps
 
+          # Require every application container to be running the new release.
+          running="$(docker compose ps --status running --format '{{.Service}} {{.Image}}')"
+          for service in "${app_services[@]}"; do
+            if ! grep -Fxq -- "$service gc-bridge-4:$DEPLOY_TAG" <<< "$running"; then
+              log "ERROR: $service is not running gc-bridge-4:$DEPLOY_TAG"
+              exit 1
+            fi
+          done
           log "Deployment ${DEPLOY_TAG} finished"
+
+      - name: Remove unused Bridge images and Docker build cache
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          LOG_FILE="tmp/logs/monthly/deploy/deploy.$(date +%F).log"
+          {
+            echo "Docker cleanup after $DEPLOY_TAG"
+            # Only unused images built by this Compose project, including old tags.
+            docker image prune --all --force --filter "label=com.docker.compose.project=gc-bridge-4"
+            # Build cache is shared by the runner's Docker builder.
+            docker builder prune --all --force
+            docker system df
+            df -h "$APP_DIR"
+          } 2>&1 | tee -a "$LOG_FILE"
