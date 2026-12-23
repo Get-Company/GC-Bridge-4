@@ -19,6 +19,23 @@ function saveAllButton(nr) {
     onclick="saveCustomerDraft(this.dataset.erpNr)" ${!hasMergeEdits(nr) || isRowLoading(nr) || savingCustomers.has(nr) ? 'disabled' : ''}>Alles speichern</button>`;
 }
 
+function bridgeCardChanged(nr, key) {
+  const draft = mergeDrafts.get(nr);
+  if (!draft) return false;
+  return key === 'account' ? Object.values(draft.account).some(edit => edit.system === 'django')
+    : Boolean(draft.links[key]);
+}
+
+function bridgeSaveButton(nr, key) {
+  if (isContactPreview()) return '';
+  const disabled = !bridgeCardChanged(nr, key) || isRowLoading(nr) || savingCustomers.has(nr);
+  const title = key === 'account' ? 'Nur die Bridge-Kontodaten speichern' : 'Nur SW6-Adress-ID, AnsNr und AnspNr dieser Karte speichern';
+  return `<div class="bridge-card-save"><small role="status"></small>
+    <button type="button" data-admin-loader="off" data-save-card="${esc(key)}" title="${title}"
+      onclick="saveBridgeCard(this.closest('[data-erp-nr]').dataset.erpNr, this.dataset.saveCard)"
+      ${disabled ? 'disabled' : ''}>${key === 'account' ? 'Konto speichern' : 'Karte speichern'}</button></div>`;
+}
+
 function linkValues(a) {
   return {api_id:a.api_id || '', ans_nr:a.erp_ans_nr ?? null, asp_nr:a.erp_asp_nr ?? null};
 }
@@ -31,8 +48,8 @@ function setDraftLink(nr, local, values) {
 }
 
 // Project the final state for display only. The server snapshot remains unchanged.
-function projectedCustomer(nr) {
-  const original = searchData[nr], d = mergeDrafts.get(nr);
+function projectedCustomer(nr, d = mergeDrafts.get(nr)) {
+  const original = searchData[nr];
   if (!d || isContactPreview()) return original;
   const row = JSON.parse(JSON.stringify(original));
   const locals = row.django?.addresses || [];
@@ -67,7 +84,7 @@ function renderComparisonRow(nr) {
 }
 
 function stageMergeField(input, nr) {
-  if (!input.matches('textarea,input:not([type=checkbox])') || isContactPreview()) return;
+  if (input.readOnly || !input.matches('textarea,input:not([type=checkbox])') || isContactPreview()) return;
   const card = input.closest('.comparison-address-card[data-system="django"]');
   const row = searchData[nr], d = customerDraft(nr);
   if (card) {
@@ -98,14 +115,19 @@ function stageMergeField(input, nr) {
     else d.account[key] = {system,field,value};
     input.toggleAttribute('data-pending',Boolean(d.account[key]));
   }
-  for (const button of document.getElementById('row-' + nr).querySelectorAll('.merge-save-all')) {
+  const root = document.getElementById('row-' + nr);
+  for (const button of root.querySelectorAll('[data-save-card]')) {
+    button.disabled = !bridgeCardChanged(nr, button.dataset.saveCard) || isRowLoading(nr) || savingCustomers.has(nr);
+    if (!button.disabled) button.previousElementSibling.textContent = '';
+  }
+  for (const button of root.querySelectorAll('.merge-save-all')) {
     button.disabled = !hasMergeEdits(nr) || isRowLoading(nr) || savingCustomers.has(nr);
   }
 }
 
 // Rebuild the comparison after editing without removing the next click or tab target.
 function finishMergeField(event,nr) {
-  if (!event.target.matches('textarea,input:not([type=checkbox])') || !mergeDrafts.has(nr)) return;
+  if (event.target.readOnly || !event.target.matches('textarea,input:not([type=checkbox])') || !mergeDrafts.has(nr)) return;
   if (event.relatedTarget || !event.target.validity.valid || savingCustomers.has(nr)) return;
   requestAnimationFrame(()=>{
     if (event.target.isConnected && document.activeElement===document.body) renderRowCells(nr);
@@ -189,14 +211,14 @@ function confirmCustomerDraft(nr, hasDeletes) {
   });
 }
 
-function buildDraftPlan(nr) {
-  const d = customerDraft(nr), original = searchData[nr], row = projectedCustomer(nr);
+function buildDraftPlan(nr, cardDraft = null) {
+  const d = cardDraft || customerDraft(nr), original = searchData[nr], row = projectedCustomer(nr, d);
   const locals = row.django?.addresses || [], postals = original.microtech?.addresses || [];
   const steps = [], deletions = [], numbers = [];
   const post = (endpoint, body) => steps.push({endpoint,body});
   const update = body => post('update-ids',body);
   const validId = id => !id || /^(?:[\da-f]{32}|[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.test(id);
-  const selected = addressSelection(nr,'django');
+  const selected = cardDraft ? new Set() : addressSelection(nr,'django');
   const removing = id => selected.has(String(id));
   const changes = Object.values(d.links).filter(link => !removing(link.address_id));
   // Only release keys needed by this batch. Unrelated deletions (including
@@ -243,6 +265,11 @@ function buildDraftPlan(nr) {
       numbers.push(field === 'erp_nr' ? {action:'update_erp_nr',customer_id:row.django.id,value}
         : {action:'update_shopware_customer_number',shopware_id:row.shopware.id,value});
     } else update({action:field === 'name' ? 'update_django_name' : 'update_shopware_id',customer_id:row.django.id,value});
+  }
+  // A single card never includes external actions or deletions.
+  if (cardDraft) {
+    numbers.forEach(update);
+    return {steps};
   }
   for (const [ans,choice] of Object.entries(d.contacts)) {
     const postal = postals.find(a=>String(a.ans_nr)===ans);
@@ -316,6 +343,83 @@ function buildDraftPlan(nr) {
     throw Error('Bitte die Kundennummer separat ändern, damit die Adressen dem richtigen Konto zugeordnet bleiben.');
   numbers.forEach(update);
   return {steps:[...steps,...deletions]};
+}
+
+function bridgeCardDraft(nr, key) {
+  const d = customerDraft(nr);
+  const card = {links:{},account:{},contacts:{},roles:{},copies:{}};
+  if (key === 'account') {
+    for (const [name, edit] of Object.entries(d.account)) {
+      if (edit.system === 'django') card.account[name] = edit;
+    }
+    // Changing the ERP number reloads the customer and detaches old links.
+    if (card.account['django.erp_nr'] && (Object.keys(d.account).length !== Object.keys(card.account).length ||
+        [d.links,d.contacts,d.roles,d.copies].some(part => Object.keys(part).length) ||
+        SYSTEMS.some(({key}) => addressSelection(nr,key).size))) {
+      throw Error('Bitte die übrigen Änderungen vor dem Wechsel der Kundennummer speichern oder verwerfen.');
+    }
+  } else {
+    if (addressSelection(nr,'django').has(String(key)))
+      throw Error('Diese Karte ist zum Löschen markiert. Bitte die Markierung zuerst entfernen.');
+    if (Object.values(d.contacts).some(choice => String(choice.linkedId) === String(key)))
+      throw Error('Die Zuordnung gehört zu einer Kontaktänderung. Bitte „Alles speichern“ verwenden.');
+    card.links[key] = d.links[key];
+  }
+  return card;
+}
+
+async function saveBridgeCard(nr, key) {
+  if (isContactPreview() || !bridgeCardChanged(nr,key) || isRowLoading(nr) || savingCustomers.has(nr)) return;
+  const draft = customerDraft(nr), customer = searchData[nr].django;
+  let plan;
+  try {
+    plan = buildDraftPlan(nr, bridgeCardDraft(nr,key));
+  } catch (error) {
+    alert(error.message);
+    return;
+  }
+  if (key === 'account' && draft.account['django.erp_nr'] &&
+      !confirm('Die Kundennummer ändern und die bisherigen ERP-Zuordnungen lösen?')) return;
+  const root = document.getElementById('row-' + nr);
+  savingCustomers.add(nr);
+  root.inert = true;
+  root.setAttribute('aria-busy','true');
+  let newNr = nr, saved = false;
+  try {
+    for (const {endpoint,body} of plan.steps) {
+      const result = await postMergeAssignment(endpoint,body);
+      if (body.action === 'save_address_link_batch') {
+        const link = result.saved?.find(item => String(item.address_id) === String(key));
+        const address = customer.addresses.find(item => String(item.id) === String(key));
+        if (!link || !address) throw Error('Gespeicherte Zuordnung fehlt. Bitte neu suchen.');
+        Object.assign(address,{api_id:link.api_id,erp_ans_nr:link.ans_nr,erp_asp_nr:link.asp_nr});
+        delete draft.links[key];
+        for (const warning of result.backfills || []) showOrderAddressBackfillWarning({order_address_backfill:warning});
+      } else {
+        const field = {update_django_name:'name',update_shopware_id:'api_id',update_erp_nr:'erp_nr'}[body.action];
+        customer[field] = result['new_' + field] ?? body.value;
+        delete draft.account['django.' + field];
+        if (field === 'erp_nr') newNr = customer.erp_nr;
+      }
+    }
+    saved = true;
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    savingCustomers.delete(nr);
+    root.inert = false;
+    root.removeAttribute('aria-busy');
+    if (newNr !== nr) {
+      clearCustomerDraft(nr);
+      await refetchRow(nr,newNr);
+    } else {
+      renderRowCells(nr);
+      if (saved) {
+        const button = document.getElementById('row-' + nr).querySelector?.('[data-save-card="' + key + '"]');
+        if (button) button.previousElementSibling.textContent = 'Gespeichert';
+      }
+    }
+  }
 }
 
 async function saveCustomerDraft(nr) {

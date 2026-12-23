@@ -443,7 +443,8 @@ function addressTransferArrows(nr, source, address) {
 }
 
 function shopwareAddressTools(address) {
-  return `<dl class="merge-identifiers merge-address-identifiers sw-address-id">${identifierRows([['SW6-Adress-ID', address.id]])}</dl>`;
+  return `<dl class="merge-identifiers merge-address-identifiers sw-address-id"><div class="merge-identifier">
+    <dt>SW6-Adress-ID</dt><dd>${readonlyShopwareId('SW6-Adress-ID', address.id)}</dd></div></dl>`;
 }
 
 function comparisonAddressCard(nr, sysKey, address) {
@@ -462,7 +463,7 @@ function comparisonAddressCard(nr, sysKey, address) {
       ? `<dl class="merge-identifiers merge-address-identifiers">${editableShopwareMapping('SW6-Adress-ID', address.apiId, 'update_shopware_address_id', 'address_id', address.id, nr)}${editableMicrotechMapping(address)}</dl>`
       : '';
   const footer = sysKey === 'microtech' ? defaultContactList(nr, address)
-    : `<div class="contact-footer">${mappings}</div>`;
+    : `<div class="contact-footer">${mappings}${sysKey === 'django' ? bridgeSaveButton(nr, address.id) : ''}</div>`;
   return `<article class="comparison-address-card ${contactCardClass(address)}${sysKey==='django' && mergeDrafts.get(nr)?.links[address.id] ? ' merge-edited' : ''}" data-system="${esc(sysKey)}"
       data-street="${esc(address.street || '')}" data-address-id="${esc(sysKey === 'microtech' ? address.microtechAddressNumber : address.id)}"
       data-contact-id="${esc(address.contacts?.[0]?.microtechContactNumber ?? '')}" data-erp-nr="${esc(nr)}">

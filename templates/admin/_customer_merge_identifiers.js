@@ -147,13 +147,18 @@ function editableMicrotechMapping(address) {
       <small class="contact-suggestion"${suggestion ? ' data-suggested' : ' hidden'}>Vorschlag · AnsNr ${esc(suggestion?.postal.ans_nr ?? '')} · AnspNr ${esc(suggestion?.person.asp_nr ?? '')}</small>
   </div></dd></div>`;
 }
+function readonlyShopwareId(label, value) {
+  return `<input type="text" class="shopware-id-value" readonly aria-label="${esc(label)}" value="${esc(value || '')}"
+      placeholder="—" autocomplete="off" spellcheck="false" onfocus="this.select()" onclick="this.select()">`;
+}
+
 function shopwareCustomerMapping(nr, raw, status = '') {
   const target = searchData[nr]?.django;
   const transfer = target?.id
     ? `<button type="button" data-erp-nr="${esc(nr)}" onclick="stageShopwareCustomerId(this.dataset.erpNr, this)">Zu GC-Bridge übernehmen</button>`
     : '';
   return `<div class="merge-identifier"><dt>${identifierLabel('SW6-Kunden-ID', status)}</dt><dd><div class="customer-number-field shopware-id-field">
-      <span class="shopware-id-value">${esc(raw.id || '—')}</span>${transfer}
+      ${readonlyShopwareId('SW6-Kunden-ID', raw.id)}${transfer}
   </div></dd></div>`;
 }
 function customerIdentifiers(nr, sysKey, raw, customer, { customerNumberStatus = '', shopwareCustomerIdStatus = '' } = {}) {
@@ -168,5 +173,5 @@ function customerIdentifiers(nr, sysKey, raw, customer, { customerNumberStatus =
       </button></div>`
     : '';
   return `<dl class="merge-identifiers merge-customer-identifiers" aria-label="Kennungen ${esc(sysKey === 'django' ? 'GC-Bridge' : sysKey)}">
-    <div class="merge-identifier"><dt>${identifierLabel(customer.customerNrLabel, customerNumberStatus)}</dt><dd>${number}</dd></div>${Array.isArray(ids) ? identifierRows(ids) : ids}</dl>${deleteDjango}`;
+    <div class="merge-identifier"><dt>${identifierLabel(customer.customerNrLabel, customerNumberStatus)}</dt><dd>${number}</dd></div>${Array.isArray(ids) ? identifierRows(ids) : ids}</dl>${sysKey === 'django' ? bridgeSaveButton(nr, 'account') : ''}${deleteDjango}`;
 }

@@ -254,6 +254,14 @@
 
 .merge-save-footer { display:flex; padding:.75rem 1rem; border-top:1px solid #94a3b844; }
 .merge-save-footer:empty { display:none; }
+.merge-identifier input.shopware-id-value { cursor: text; min-height: 2.4rem; font-size: .78rem; }
+.merge-identifier input.shopware-id-value:focus { outline: 2px solid #26948b; outline-offset: 2px; }
+.bridge-card-save { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; margin-top: .65rem; }
+.bridge-card-save button { padding: .45rem .8rem; border-radius: .45rem; color: white; background: #086760; font-size: .8rem; font-weight: 600; }
+.bridge-card-save button:enabled:hover { background: #065650; }
+.bridge-card-save button:disabled { opacity: .45; cursor: default; }
+.bridge-card-save small { color: #086760; }
+.dark .bridge-card-save small { color: #76dbbc; }
 .merge-save-all { margin-left:auto; background:#086760; color:white; padding:.55rem 1rem; font-size:.875rem; font-weight:600; border-radius:.5rem; }
 .merge-save-all:disabled { opacity:.45; cursor:default; }
 .merge-save-all:enabled:hover { background:#065650; }

@@ -2617,10 +2617,87 @@ assert.doesNotMatch(renderContactGroups(nr,[groups[1]]),/data-transfer="from-mic
 assert.equal(availableAddressIds(nr,'microtech').length,0);
 ''')
 
-    def test_shopware_id_is_plain_selectable_text(self):
+    def test_save_one_bridge_card_preserves_all_other_edits_and_never_deletes(self):
+        self.run_js(r'''
+const nr='31560', sw='a'.repeat(32);
+const first={id:7,api_id:'',erp_ans_nr:0,erp_asp_nr:0};
+const second={id:8,api_id:'',erp_ans_nr:0,erp_asp_nr:1};
+const row=searchData[nr]={django:{id:5,addresses:[first,second,{id:9}]},shopware:{id:'b'.repeat(32)}};
+const initial=renderComparisonRow(nr);
+assert.equal((initial.match(/>Karte speichern</g)||[]).length,3);
+assert.equal((initial.match(/>Konto speichern</g)||[]).length,1);
+assert.equal((initial.match(/>Alles speichern</g)||[]).length,2);
+assert.match(bridgeSaveButton(nr,7),/disabled/);
+setDraftLink(nr,first,{api_id:sw,ans_nr:0,asp_nr:2});
+setDraftLink(nr,second,{api_id:'invalid',ans_nr:0,asp_nr:3});
+const d=customerDraft(nr);
+d.account['django.api_id']={system:'django',field:'api_id',value:row.shopware.id};
+d.account['shopware.customerNumber']={system:'shopware',field:'customerNumber',value:'60000'};
+addressSelection(nr,'django').add('9');
+assert.doesNotMatch(bridgeSaveButton(nr,7),/disabled/);
+setNextResponse(async (url,options)=>({ok:true,json:async()=>({saved:JSON.parse(options.body).changes})}));
+await saveBridgeCard(nr,'7');
+assert.equal(networkCalls.length,1);
+const body=networkCalls[0].body;
+assert.equal(body.action,'save_address_link_batch');
+assert.equal(body.changes.length,1);
+assert.equal(body.changes[0].address_id,7);
+assert.equal(body.changes[0].previous.asp_nr,0);
+assert.equal((body.deletions||[]).length,0);
+assert.equal(first.api_id,sw);
+assert.equal(first.erp_asp_nr,2);
+assert.equal(second.erp_asp_nr,1);
+assert.equal(d.links[7],undefined);
+assert.equal(d.links[8].asp_nr,3);
+assert.ok(addressSelection(nr,'django').has('9'));
+assert.ok(d.account['django.api_id']);
+assert.match(bridgeSaveButton(nr,7),/disabled/);
+setNextResponse(async ()=>({ok:true,json:async()=>({new_api_id:row.shopware.id})}));
+await saveBridgeCard(nr,'account');
+assert.equal(networkCalls.length,2);
+assert.equal(networkCalls[1].body.action,'update_shopware_id');
+assert.equal(row.django.api_id,row.shopware.id);
+assert.ok(d.account['shopware.customerNumber']);
+assert.ok(d.links[8]);
+assert.equal(getRefreshCount(),0);
+assert.ok(hasMergeEdits(nr));
+''')
+
+    def test_rejected_card_save_keeps_changes_and_prevents_cross_card_side_effects(self):
+        self.run_js(r'''
+const nr='31560', first={id:1,api_id:'',erp_ans_nr:0,erp_asp_nr:0};
+searchData[nr]={django:{id:5,addresses:[first,{id:2,erp_ans_nr:0,erp_asp_nr:1}]}};
+setDraftLink(nr,first,{api_id:'',ans_nr:0,asp_nr:1});
+await assert.rejects(saveBridgeCard(nr,'1'),/bereits der Bridge-Adresse/);
+setDraftLink(nr,first,{api_id:'',ans_nr:0,asp_nr:2});
+addressSelection(nr,'django').add('1');
+await assert.rejects(saveBridgeCard(nr,'1'),/Löschen/);
+addressSelection(nr,'django').clear();
+const d=customerDraft(nr);
+d.contacts[0]={linkedId:1};
+await assert.rejects(saveBridgeCard(nr,'1'),/Alles speichern/);
+delete d.contacts[0];
+assert.equal(networkCalls.length,0);
+setNextResponse(async()=>({ok:false,json:async()=>({error:'Zuordnung geändert'})}));
+await assert.rejects(saveBridgeCard(nr,'1'),/Zuordnung geändert/);
+assert.equal(networkCalls.length,1);
+assert.equal(first.erp_asp_nr,0);
+assert.equal(d.links[1].asp_nr,2);
+assert.ok(!savingCustomers.has(nr));
+''')
+
+    def test_shopware_ids_are_selectable_read_only_inputs(self):
         self.run_js(r'''
 const id = 'a'.repeat(32);
 const html = shopwareAddressTools({id});
+for (const field of [html,shopwareCustomerMapping('31560',{id})]) {
+  assert.match(field,/<input type="text"[^>]+readonly/);
+  assert.ok(field.includes('value="'+id+'"'));
+  assert.ok(field.includes('this.select()'));
+  assert.doesNotMatch(field,/disabled|data-id-key=/);
+}
+stageMergeField({readOnly:true},'31560');
+assert.equal(mergeDrafts.size,0);
 assert.ok(html.includes(id));
 assert.doesNotMatch(html, /draggable|ondrag|ID zuordnen|ID kopieren|<button/);
 assert.equal(networkCalls.length,0);
@@ -2785,7 +2862,7 @@ assert.equal(networkCalls[0].body.action,'save_address_link_batch');
 assert.equal(addressSelection(nr,'django').size,2);
 ''')
 
-    def test_one_save_per_customer_and_discard_without_requests(self):
+    def test_save_all_and_discard_without_requests(self):
         self.run_js(r'''
 const nr='10001', other='10002';
 const local={id:7,api_id:'a'.repeat(32),erp_ans_nr:0,erp_asp_nr:0};
