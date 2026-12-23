@@ -258,12 +258,29 @@ function comparisonSection(label, detail = '') {
   return `<div class="comparison-section"><h3>${esc(label)}</h3>${detail ? `<span>${esc(detail)}</span>` : ''}</div>`;
 }
 
-function comparisonSystemHeader(nr, system) {
-  return `<div class="comparison-system-header">
-    <span class="text-[10px] font-semibold uppercase tracking-wider text-gray-400 flex items-center gap-1">
-      <span class="material-symbols-outlined" style="font-size:12px">${system.icon}</span> ${system.label}
-      <span id="column-status-${esc(nr)}-${system.key}">${columnStatusLabel(nr, system.key)}</span>
-    </span>
+function observeComparisonBars() {
+  const results = document.getElementById('results-rows');
+  const status = document.getElementById('global-admin-status-bar');
+  const suggestions = document.getElementById('customer-ai-inline');
+  const update = () => {
+    const top = status?.offsetHeight || 0;
+    if (suggestions) suggestions.style.top = top + 'px';
+    results.style.setProperty('--comparison-top', (top + (suggestions?.offsetHeight || 0)) + 'px');
+  };
+  update();
+  const observer = new ResizeObserver(update);
+  if (status) observer.observe(status);
+  if (suggestions) observer.observe(suggestions);
+}
+
+function comparisonHeader(nr) {
+  const labels = {shopware:'Shopware', django:'Bridge', microtech:'Büro+'};
+  return `<div class="comparison-head">
+    <div class="comparison-matrix-corner">Merkmal</div>
+    ${SYSTEMS.map(({key,icon}) => `<div class="comparison-system-header">
+      <strong><span class="material-symbols-outlined" aria-hidden="true">${icon}</span>${labels[key]}</strong>
+      <span id="column-status-${esc(nr)}-${key}">${columnStatusLabel(nr,key)}</span>
+    </div>`).join('')}
   </div>`;
 }
 
@@ -375,11 +392,12 @@ function defaultAddressControls(nr, group) {
     if (canonicalShopwareId(row.django?.api_id) !== canonicalShopwareId(row.shopware.id)) {
       return 'Zuerst die SW6-Kunden-ID in der Bridge prüfen und zuordnen.';
     }
-    if (group.django.length !== 1 || group.shopware.length > 1) return 'Für Lieferung und Rechnung eine Shopware-Adresse auswählen und die doppelte Zuordnung lösen.';
+    if (group.django.length > 1) return 'Doppelte Zuordnung in der Bridge prüfen.';
+    if (group.shopware.length > 1) return 'Eine Shopware-Adresse auswählen.';
     if (!sw || local.idWarning) return 'Zuerst die passende SW6-Adresse prüfen und ihre Adress-ID in der Bridge speichern.';
     if (!mt) return local.microtechAddressNumber === ''
       ? 'Zuerst die Microtech-Anschrift und den Ansprechpartner zuordnen.'
-      : 'Microtech liefert die zugeordnete Anschrift oder den Kontakt nicht. Bitte neu suchen und AnsNr und AnspNr prüfen.';
+      : missingMicrotechLink(local,row.microtech.addresses || []);
     if (mt.defaultConflict || !defaults) return 'Zuerst die Zuordnung von Anschrift und Ansprechpartner in Microtech prüfen.';
     if (mt.contactRequired && !contactRoles(mt)) return 'Für diese Rolle zuerst den Kontakt als Standard wählen.';
     return '';
@@ -483,6 +501,14 @@ function comparisonAddressCard(nr, sysKey, address) {
   </article>`;
 }
 
+function missingMicrotechLink(local, postals) {
+  const {microtechAddressNumber:ans, microtechContactNumber:asp} = local;
+  if (ans === '') return 'AnsNr fehlt in der Bridge.';
+  if (!postals.some(a => String(a.ans_nr) === String(ans))) return `AnsNr ${ans} fehlt in Büro+.`;
+  if (asp === '') return `AnspNr fehlt für AnsNr ${ans}.`;
+  return `AnspNr ${asp} fehlt bei AnsNr ${ans} in Büro+.`;
+}
+
 function addressComparisonGroups(nr, sourceData = searchData) {
   const sources = Object.fromEntries(SYSTEMS.map(system => [system.key, comparisonData(nr, system.key, sourceData) || {addresses: [], unavailable: true}]));
   const django = sources.django.addresses || [];
@@ -540,7 +566,10 @@ function addressComparisonGroups(nr, sourceData = searchData) {
   function addGroup(label, detail, local, remote) {
     const sw = shopwareFor(local);
     if (local.length > 1) {
-      const warning = 'Mehrere Bridge-Adressen verwenden dieselbe Kombination aus AnsNr und AnspNr.';
+      const {microtechAddressNumber:ans, microtechContactNumber:asp} = local[0];
+      const warning = asp === ''
+        ? `AnsNr ${ans} wird mehrfach ohne AnspNr verwendet.`
+        : `AnsNr ${ans} und AnspNr ${asp} werden mehrfach verwendet.`;
       if (remote) remote.contactWarning = warning;
       local.forEach(item => { item.contactWarning = warning; });
     }
@@ -578,15 +607,17 @@ function addressComparisonGroups(nr, sourceData = searchData) {
       if (address.roleConflicts.length) {
         remote.contactWarning = `Widersprüchliche Angaben zur ${address.roleConflicts.join(' und ')}.`;
       } else if ((remote.isBilling && duplicateBilling) || (remote.isShipping && duplicateShipping)) {
-        remote.contactWarning = 'Mehrere Standardanschriften für dieselbe Rolle.';
+        const roles = [remote.isShipping && duplicateShipping && 'Lieferung',
+          remote.isBilling && duplicateBilling && 'Rechnung'].filter(Boolean);
+        remote.contactWarning = `Mehrere Standardadressen für ${roles.join(' und ')}.`;
       } else if (defaults.length > 1) {
-        remote.contactWarning = 'Mehrere Standards in microtech.';
+        remote.contactWarning = `AnsNr ${ansNr} hat ${defaults.length} Standardansprechpartner.`;
       } else if (contactRequired && contacts.length && !standard) {
-        remote.contactWarning = 'Kein Standard in microtech.';
+        remote.contactWarning = `Standardansprechpartner für AnsNr ${ansNr} fehlt.`;
       } else if (!person && contacts.length && local.some(item => item.bridgeSelection)) {
-        remote.contactWarning = 'Bitte einen Ansprechpartner dieser Anschrift zuordnen.';
+        remote.contactWarning = `Ansprechpartner für AnsNr ${ansNr} auswählen.`;
       } else if (standard && person !== standard && local.some(item => item.bridgeSelection)) {
-        remote.contactWarning = `In microtech ist ${contactLabel(address, standard.microtechContactNumber, standard.name)} Standard.`;
+        remote.contactWarning = `In Büro+ ist ${contactLabel(address, standard.microtechContactNumber, standard.name)} Standard.`;
       }
       const sw = addGroup(`Anschrift ${ansNr}`, pairDetail(ansNr, aspNr), local, remote);
       if (person?.name && contactLabel(address, aspNr, person.name) !== person.name) {
@@ -604,7 +635,7 @@ function addressComparisonGroups(nr, sourceData = searchData) {
     localsByPair.delete(key);
     if (microtech.length) local.filter(item => item.bridgeSelection).forEach(item => {
       item.contactWarning = item.contactSuggestion
-        ? 'Microtech-Zuordnung noch offen.' : 'Keine passende Zuordnung in microtech.';
+        ? 'Microtech-Zuordnung noch offen.' : missingMicrotechLink(address, sourceData[nr].microtech.addresses);
     });
     const detail = valueForPair(ansNr) || valueForPair(aspNr)
       ? pairDetail(ansNr, aspNr, ' · nicht in Microtech gefunden')
@@ -645,7 +676,7 @@ function compareContactGroups(groups, sources) {
     if (!id) return '';
     if (id === customerId || (id === localCustomerId && !mapped)) return 'SW6-Kunden-ID im Feld für die Adress-ID.';
     if (!mapped && !sources.shopware.unavailable) return 'SW6-Adress-ID passt zu keiner Adresse dieses Kunden.';
-    if (linkedIds.get(id) > 1) return 'SW6-Adress-ID mehrfach zugeordnet.';
+    if (linkedIds.get(id) > 1) return `SW6-Adress-ID ${id.length > 8 ? '…' : ''}${id.slice(-8)} ist ${linkedIds.get(id)}-mal zugeordnet.`;
 
     return '';
   };
@@ -658,17 +689,17 @@ function compareContactGroups(groups, sources) {
       const mapped = byId.get(id);
       const warning = idWarning(item, id, mapped);
       if (mapped && person(mapped) && person(item) && person(mapped) !== person(item)) {
-        item.contactWarning ||= 'Ansprechpartner weicht ab.';
+        item.contactWarning ||= `In Shopware ist ${mapped.personName || mapped.contactName} zugeordnet.`;
       }
       if (warning) {
         item.idWarning = warning;
-        item.contactWarning = warning;
+        if (group.django.length === 1) item.contactWarning = warning;
         if (mapped) mapped.contactWarning = warning;
       }
     }
     if (group.django.length !== 1) continue;
     if (remote && person(local) && person(remote) && person(local) !== person(remote)) {
-      local.contactWarning ||= `In microtech ist ${remote.contactName} zugeordnet.`;
+      local.contactWarning ||= `In Büro+ ist ${remote.contactName} zugeordnet.`;
       remote.contactWarning ||= `In der Bridge ist ${local.contactName} zugeordnet.`;
     }
     const linkedShop = group.shopware.length === 1 ? sw : null;
@@ -676,12 +707,9 @@ function compareContactGroups(groups, sources) {
     for (const [field, label] of [['isShipping', 'Lieferung'], ['isBilling', 'Rechnung']]) {
       const systems = [];
       if (linkedShop && linkedShop[field] !== local[field]) systems.push('Shopware');
-      if (remote && remote[field] !== local[field]) systems.push('Microtech');
+      if (remote && remote[field] !== local[field]) systems.push('Büro+');
       if (!systems.length) continue;
-      const others = systems.join(' und ');
-      const text = local[field]
-        ? `in der Bridge gesetzt. In ${others} fehlt die Markierung.`
-        : `in ${others} gesetzt. In der Bridge fehlt die Markierung.`;
+      const text = local[field] ? `fehlt in ${systems.join(' und ')}.` : 'fehlt in der Bridge.';
       if (!differences.has(text)) differences.set(text, []);
       differences.get(text).push(label);
     }

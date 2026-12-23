@@ -2635,7 +2635,26 @@ setDraftLink(nr,locals[0],{...linkValues(locals[0]),api_id:'b'.repeat(32)});
 assert.equal(buildDraftPlan(nr).steps[0].body.changes.length,1);
 setDraftLink(nr,locals[0],{...linkValues(locals[0]),asp_nr:1});
 assert.throws(()=>buildDraftPlan(nr),/AnsNr 0 · AnspNr 1/);
-assert.match(renderComparisonRow(nr),/Mehrere Bridge-Adressen verwenden dieselbe Kombination/);
+assert.match(renderComparisonRow(nr),/AnsNr 0 und AnspNr 1 werden mehrfach verwendet/);
+assert.equal(networkCalls.length,0);
+''')
+
+    def test_card_warnings_identify_duplicate_and_missing_numbers(self):
+        self.run_js(r'''
+const nr='10001';
+const locals=[1,2].map(id=>({id,erp_ans_nr:2,erp_asp_nr:2}));
+searchData[nr]={django:{addresses:locals},microtech:{addresses:[{ans_nr:2,contacts:[{asp_nr:2}]}]}};
+const groups=()=>addressComparisonGroups(nr);
+const pair=groups()[0];
+for(const a of [...pair.django,...pair.microtech])
+  assert.equal(a.contactWarning,'AnsNr 2 und AnspNr 2 werden mehrfach verwendet.');
+for(const a of locals) a.erp_asp_nr=null;
+assert.match(renderComparisonRow(nr),/AnsNr 2 wird mehrfach ohne AnspNr verwendet/);
+locals[0].erp_asp_nr=0;
+locals[0].is_shipping=true;
+assert.match(renderComparisonRow(nr),/AnspNr 0 fehlt bei AnsNr 2 in Büro\+/);
+locals[0].erp_ans_nr=9;
+assert.match(renderComparisonRow(nr),/AnsNr 9 fehlt in Büro\+/);
 assert.equal(networkCalls.length,0);
 ''')
 
@@ -3473,7 +3492,7 @@ row.shopware.addresses[0].street = 'Neue Straße 2';
 row.shopware.addresses[0].is_invoice = false;
 row.shopware.addresses.push({id:'two', is_invoice:true});
 row.django.addresses.push({id:12, api_id:'two', erp_ans_nr:1, erp_asp_nr:0});
-assert.match(render(), /Microtech liefert die zugeordnete Anschrift/);
+assert.match(render(), /AnsNr 1 fehlt in Büro\+/);
 assert.match(checks()[0], /data-local-only="true"/);
 assert.doesNotMatch(checks()[0], /disabled/);
 row.microtech.addresses[0].is_shipping = false;
@@ -3542,11 +3561,11 @@ assert.ok(row().includes('contact-warning'));
 shopware.addresses[0].is_invoice = django.addresses[0].is_invoice = false;
 assert.ok(row().includes('contact-agreement'), 'A shared shipping role suffices if none uses this address for billing');
 shopware.addresses[0].firstName='Grace';
-assert.ok(row().includes('Ansprechpartner weicht ab'));
+assert.ok(row().includes('In Shopware ist Grace zugeordnet'));
 assert.ok(!row().includes('contact-agreement'));
 shopware.addresses[0].firstName='Ada';
 microtech.addresses[0].contacts[0].first_name='Grace';
-assert.ok(row().includes('In microtech ist Frau Grace zugeordnet'));
+assert.ok(row().includes('In Büro+ ist Frau Grace zugeordnet'));
 assert.ok(!row().includes('contact-agreement'));
 microtech.addresses[0].contacts[0].first_name='Ada';
 django.addresses[0].api_id = 'different-sw-address';
@@ -3577,7 +3596,7 @@ assert.doesNotMatch(html, /Anschrift weicht|SW6-Adress-ID prüfen|id-mismatch/);
 assert.equal((html.match(/SW6-Adress-ID ✓ identisch/g)||[]).length, 2);
 const [first, second] = searchData['10001'].django.addresses;
 first.api_id = 'a';
-assert.ok(renderComparisonRow('10001').includes('SW6-Adress-ID mehrfach zugeordnet'));
+assert.ok(renderComparisonRow('10001').includes('SW6-Adress-ID a ist 2-mal zugeordnet'));
 second.api_id = 'B';
 assert.ok(!renderComparisonRow('10001').includes('contact-conflict'));
 delete searchData['10001'].shopware;
@@ -3629,7 +3648,7 @@ const standardCount = (i, system) => (card(i, system).match(/contact-role active
 assert.equal(standardCount(0, 'django'), 2);
 assert.equal(standardCount(0, 'microtech'), 0);
 assert.equal(standardCount(1, 'microtech'), 2);
-assert.ok(card(0, 'microtech').includes('In microtech ist Grace Standard'));
+assert.ok(card(0, 'microtech').includes('In Büro+ ist Grace Standard'));
 assert.ok(card(0, 'microtech').indexOf('contact-warning') < card(0, 'microtech').indexOf('contact-person'));
 const list = card(1, 'microtech').split('<section class="postal-contacts"')[1].split('</section>')[0];
 assert.equal((list.match(/postal-person-check/g)||[]).length, 1);
@@ -3644,18 +3663,18 @@ assert.ok(!renderComparisonRow('10001').includes('>Standard-Ansprechpartner<'));
 const contacts = searchData['10001'].microtech.addresses[0].contacts;
 contacts[1].first_name = 'Ada';
 groups = addressComparisonGroups('10001');
-assert.ok(card(0, 'django').includes('In microtech ist Ada (AnspNr 2) Standard'));
+assert.ok(card(0, 'django').includes('In Büro+ ist Ada (AnspNr 2) Standard'));
 for (const system of ['shopware','django']) assert.ok(card(0, system).includes('<small>(AnspNr 1)</small>'));
 assert.match(card(0, 'microtech'), /<span>AnsNr 0<\/span>\s*<span>AnspNr 1<\/span>/);
 assert.ok(card(0, 'microtech').includes('AnspNr 2'));
 contacts[1].first_name = 'Grace';
 contacts[0].is_default = true;
 groups = addressComparisonGroups('10001');
-assert.ok(card(0, 'microtech').includes('Mehrere Standards in microtech'));
+assert.ok(card(0, 'microtech').includes('AnsNr 0 hat 2 Standardansprechpartner'));
 assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
 contacts[0].is_default = contacts[1].is_default = false;
 groups = addressComparisonGroups('10001');
-assert.ok(card(0, 'microtech').includes('Kein Standard in microtech'));
+assert.ok(card(0, 'microtech').includes('Standardansprechpartner für AnsNr 0 fehlt'));
 assert.equal(standardCount(0, 'microtech'), 0);
 contacts[0].is_default = true;
 groups = addressComparisonGroups('10001');
@@ -3745,6 +3764,19 @@ searchData[nr].shopware = {id: 'a'.repeat(32)};
 getCellState = () => 'found';
 assert.doesNotMatch(arrows(), /\bdisabled\b/);
 assert.ok(!arrows().includes(hint));
+''')
+
+    def test_single_feature_header_preserves_status_and_order_for_each_customer(self):
+        self.run_js(r'''
+for (const nr of ['10001','10002']) {
+  searchData[nr]={django:{addresses:[{id:7}]}};
+  const html=renderComparisonRow(nr);
+  assert.equal((html.match(/class="comparison-head"/g)||[]).length,1);
+  assert.equal((html.match(/>Merkmal</g)||[]).length,1);
+  const header=html.split('class="comparison-matrix"')[0];
+  assert.match(header,/Merkmal[\s\S]*Shopware[\s\S]*Bridge[\s\S]*Büro\+/);
+  for (const {key} of SYSTEMS) assert.ok(header.includes('id="column-status-'+nr+'-'+key+'"'));
+}
 ''')
 
     def test_large_address_comparison_renders_in_pages(self):

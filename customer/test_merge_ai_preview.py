@@ -109,7 +109,7 @@ assert.equal((render().match(/contact-agreement/g)||[]).length,4);
 assert.equal((render().match(/contact-role active/g)||[]).length,3);
 assert.doesNotMatch(render(),/<(?:input|select|button)|onclick=/);
 projected.records[1].fields.firstName='Grace';
-assert.ok(render().includes('Ansprechpartner weicht ab'));
+assert.ok(render().includes('In Shopware ist Grace'));
 assert.ok(!render().includes('contact-agreement'));
 projected.records[3].fields.api_id=projected.records[0].fields.id;
 assert.ok(render().includes('SW6-Kunden-ID im Feld für die Adress-ID'));

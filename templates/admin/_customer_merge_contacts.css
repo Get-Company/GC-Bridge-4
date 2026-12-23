@@ -74,10 +74,35 @@
   }
   .contact-role.active { font-weight: 650; color: #095f59; }
   .contact-role.active + .contact-role.active { margin-inline-start: .25rem; }
+  /* The existing header stays outside the horizontal scroll container. */
+  .comparison-customer { overflow:clip; }
+  .comparison-head {
+    position:sticky;
+    top:var(--comparison-top, 0px);
+    z-index:10;
+    border-bottom:0;
+    border-radius:.75rem .75rem 0 0;
+    box-shadow:0 3px 6px #0f172a0d;
+  }
+  .comparison-head + .comparison-matrix { border-top:0; border-radius:0 0 .75rem .75rem; }
+  .comparison-head .comparison-system-header {
+    display:flex;
+    align-items:center;
+    flex-wrap:wrap;
+    justify-content:space-between;
+    gap:.25rem .6rem;
+    color:#20354b;
+    font-size:.75rem;
+  }
+  .comparison-head strong { display:inline-flex; align-items:center; gap:.4rem; font-size:.95rem; font-weight:650; }
+  .comparison-head .material-symbols-outlined { font-size:1.1rem; }
+  .dark .comparison-head .comparison-system-header { color:#f1f5f9; }
+  .comparison-head:has(+ .comparison-matrix .address-role-row),
   .comparison-matrix:has(.address-role-row) {
     grid-template-columns: minmax(9.75rem, .41fr) repeat(3, minmax(0, 1fr));
   }
   @media (max-width: 1023px) {
+    .comparison-head:has(+ .comparison-matrix .address-role-row),
     .comparison-matrix:has(.address-role-row) {
       grid-template-columns: 9.75rem repeat(3, minmax(13rem, 1fr));
     }

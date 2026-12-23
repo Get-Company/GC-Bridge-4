@@ -26,14 +26,14 @@
    * microtech address can contain several contacts while its corresponding
    * SW6/Bridge cells stay empty or compact.
    */
-  .comparison-matrix {
+  .comparison-head, .comparison-matrix {
     display: grid;
     grid-template-columns: minmax(8.5rem, .38fr) repeat(3, minmax(0, 1fr));
     overflow: hidden;
     border: 1px solid #e2e8f0;
     border-radius: .75rem;
   }
-  .comparison-matrix > * { min-width: 0; }
+  .comparison-head > *, .comparison-matrix > * { min-width: 0; }
   .comparison-matrix-corner,
   .comparison-system-header {
     min-height: 3.25rem;
@@ -145,7 +145,7 @@
   }
   .comparison-identity-match { border-color: #86efac; background: #f0fdf4; color: #15803d; }
   .comparison-identity-different { border-color: #fbbf24; background: #fffbeb; color: #b45309; }
-  .dark .comparison-matrix { border-color: #334155; }
+  .dark .comparison-head, .dark .comparison-matrix { border-color: #334155; }
   .dark .comparison-matrix-corner,
   .dark .comparison-system-header,
   .dark .comparison-label { background: #1e293b; border-color: #334155; }
@@ -161,7 +161,8 @@
   .dark .comparison-identity-match { border-color: #166534; background: #052e16; color: #86efac; }
   .dark .comparison-identity-different { border-color: #92400e; background: #451a03; color: #fcd34d; }
   @media (max-width: 1023px) {
-    .comparison-matrix { grid-template-columns: minmax(7rem, .4fr) repeat(3, minmax(13rem, 1fr)); overflow-x: auto; }
+    .comparison-head, .comparison-matrix { grid-template-columns: minmax(7rem, .4fr) repeat(3, minmax(13rem, 1fr)); }
+    .comparison-matrix { overflow-x:auto; }
   }
   .merge-identifiers { margin: 0 0 1.5rem; padding: .9rem 1rem; border: 1px solid #e2e8f0; border-radius: .75rem; background: #f8fafc; }
   .merge-customer-identifiers { min-height: 11.5rem; }
@@ -469,6 +470,7 @@ customerMergeSearchButton.addEventListener('click', event => {
 
 /* ── Normalize data into common format per system ───── */
 {% include "admin/_customer_merge_comparison.js" %}
+observeComparisonBars();
 
 /* ── search ──────────────────────────────────────────── */
 const MICROTECH_JOB_TIMEOUT_MS = 150000;
@@ -927,15 +929,14 @@ function renderCustomerState(nr) {
   );
   const visibleAddressGroups = addressGroups.slice(0, visibleGroupCount);
 
-  let html = `<div class="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden mb-8 shadow-sm" id="row-${esc(nr)}" data-erp-nr="${esc(nr)}" oninput="stageMergeField(event.target,this.dataset.erpNr)" onfocusout="finishMergeField(event,this.dataset.erpNr)" ${savingCustomers.has(nr) ? 'inert' : ''}>`;
+  let html = `<div class="comparison-customer border border-gray-200 dark:border-gray-700 rounded-lg mb-8 shadow-sm" id="row-${esc(nr)}" data-erp-nr="${esc(nr)}" oninput="stageMergeField(event.target,this.dataset.erpNr)" onfocusout="finishMergeField(event,this.dataset.erpNr)" ${savingCustomers.has(nr) ? 'inert' : ''}>`;
   html += `<div class="bg-gray-50 dark:bg-gray-800 px-4 py-2 border-b border-gray-200 dark:border-gray-700 flex items-center gap-3">
     <span class="font-mono font-semibold" style="font-size:2rem;line-height:1">${esc(nr)}</span>
     <span id="row-spinner-${esc(nr)}" class="${isRowLoading(nr) ? '' : 'hidden'}">${spinner()}</span>
     ${saveAllButton(nr)}
   </div>`;
-  html += `<div class="comparison-matrix">
-    <div class="comparison-matrix-corner">Merkmal</div>
-    ${SYSTEMS.map(system => comparisonSystemHeader(nr, system)).join('')}
+  html += `${comparisonHeader(nr)}
+  <div class="comparison-matrix" onscroll="this.previousElementSibling.scrollLeft = this.scrollLeft">
     ${comparisonSection('Konto')}
     ${comparisonRow('Kennungen', SYSTEMS.map(system => {
       const raw = searchData[nr]?.[system.key];
