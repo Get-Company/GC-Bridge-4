@@ -364,13 +364,28 @@ class ManualAddressLinksTest(SimpleTestCase):
         self.assertEqual(client.customer["defaultBillingAddressNumber"], 1)
         customer.addresses.filter.return_value.update.assert_has_calls([call(is_shipping=True), call(is_invoice=True)])
 
-    def test_same_postal_is_rejected_even_with_different_contact(self):
+    def test_manual_links_check_the_whole_microtech_pair_including_zero(self):
         self.addresses.filter.return_value.exclude.return_value.exists.return_value = True
         for asp in (0, 1, None):
-            with self.assertRaisesRegex(ValueError, "AnsNr 0 ist bereits zugeordnet"):
+            with self.assertRaisesRegex(ValueError, "AnsNr 0 · AnspNr .* ist bereits zugeordnet"):
                 self.save_links("a" * 32, 0, asp)
-        self.addresses.filter.assert_called_with(customer=self.target.customer, erp_ans_nr=0)
+            self.addresses.filter.assert_called_with(customer=self.target.customer, erp_ans_nr=0, erp_asp_nr=asp)
         self.target.save.assert_not_called()
+
+    @patch("customer.services.customer_merge.Customer")
+    def test_batch_accepts_different_contacts_on_one_postal_but_rejects_duplicate_pairs(self, customers):
+        customer = customers.objects.select_for_update.return_value.filter.return_value.first.return_value
+        other = Address(pk=12, customer=self.target.customer, erp_ans_nr=0, erp_asp_nr=0)
+        customer.addresses.select_for_update.return_value = [self.target, other]
+        save = self.editor.save_address_link_batch.__wrapped__
+        change = {"address_id": 11, "previous": self.previous, "api_id": "", "ans_nr": 0, "asp_nr": 1}
+        duplicate = {"address_id": 12, "previous": {"api_id": "", "ans_nr": 0, "asp_nr": 0},
+                     "api_id": "", "ans_nr": 0, "asp_nr": 1}
+        with self.assertRaisesRegex(ValueError, "AnsNr 0 · AnspNr 1"):
+            save(self.editor, 5, [change, duplicate])
+        self.target.save.assert_not_called()
+        save(self.editor, 5, [change])
+        self.assertEqual((self.target.erp_ans_nr, self.target.erp_asp_nr), (0, 1))
 
     def test_existing_sw6_link_can_be_cleared_with_zero_pair(self):
         self.save_links("", 0, 0)
@@ -2537,32 +2552,69 @@ vm.runInNewContext(script + '\n(async () => {' + assertions + '\n})().catch(erro
         result = subprocess.run([shutil.which("node"), "-"], input=harness, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_one_microtech_postal_per_row_even_with_conflicting_bridge_links(self):
+    def test_separate_rows_for_two_contacts_on_the_same_standard_postal(self):
         self.run_js(r'''
-const nr = '45631', id = 'a'.repeat(32);
-const roles = [{is_shipping:true}, {is_invoice:true}];
-const addresses = roles.map((role, i) => ({...role,id:String(i+1).repeat(32),firstName:'Ada'}));
-const locals = addresses.map((a,i) => ({...roles[i],id:i+1,api_id:a.id,first_name:'Ada',erp_ans_nr:0,erp_asp_nr:i}));
+const nr = '31560', id = 'a'.repeat(32);
+const roles = {is_shipping:true, is_invoice:true};
+const contacts = [{asp_nr:0,first_name:'Ada'}, {asp_nr:1,first_name:'Eva',is_default:true}];
+const addresses = contacts.map((c,i) => ({...(i ? roles : {}),id:String(i+1).repeat(32),firstName:c.first_name}));
+const locals = addresses.map((a,i) => ({...(i ? roles : {}),id:i+1,api_id:a.id,first_name:a.firstName,erp_ans_nr:0,erp_asp_nr:i}));
 searchData[nr] = {
   shopware:{id,addresses}, django:{api_id:id,addresses:locals},
-  microtech:{erp_nr:nr,addresses:[{ans_nr:0,is_shipping:true,is_invoice:true,
-    contacts:[{asp_nr:0,first_name:'Ada',is_default:true},{asp_nr:1,first_name:'Eva'}]}]},
+  microtech:{erp_nr:nr,addresses:[{ans_nr:0,...roles,contacts}]},
 };
 const groups = addressComparisonGroups(nr);
-assert.equal(groups.length,1);
-assert.equal(groups[0].django.length,2);
-assert.equal(groups[0].shopware.length,2);
-assert.equal(groups[0].microtech.length,1);
-assert.ok(groups[0].microtech[0].deleteProtected);
-assert.match(renderContactGroups(nr,groups),/doppelte Zuordnung lösen/);
-locals[1].erp_ans_nr=1;
-locals[1].erp_asp_nr=0;
-const split = addressComparisonGroups(nr);
-assert.equal(split.length,2);
-assert.equal(split.flatMap(g=>g.microtech).length,1);
-assert.equal(split[1].shopware[0].id,addresses[1].id);
-assert.doesNotMatch(defaultAddressControls(nr,split[0]).match(/<button[^>]+data-role="billing"[^>]+>/)[0],/disabled/);
+assert.equal(groups.length,2);
+assert.equal(groups[0].detail,'AnsNr 0 · AnspNr 1');
+assert.ok(groups[0].agreement);
+assert.equal(groups[1].detail,'AnsNr 0 · AnspNr 0');
+for (const g of groups) {
+  const i = g.django[0].microtechContactNumber;
+  for (const key of ['django','shopware','microtech']) {
+    assert.equal(g[key].length,1);
+    assert.equal(g[key][0].isShipping,Boolean(i));
+    assert.equal(g[key][0].isBilling,Boolean(i));
+  }
+  assert.equal(g.shopware[0].id,addresses[i].id);
+  assert.equal(g.microtech[0].contacts[0].microtechContactNumber,i);
+  assert.ok(g.microtech[0].deleteProtected);
+  const html = renderContactGroups(nr,[g]);
+  assert.ok(html.includes(contacts[i].first_name));
+  assert.ok(!html.includes(contacts[1-i].first_name));
+  assert.doesNotMatch(html,/contact-warning|doppelte Zuordnung|Mehrere Bridge-Adressen/);
+}
+stageContact({dataset:{erpNr:nr,ansNr:'0',aspNr:'0'}});
+const steps = buildDraftPlan(nr).steps;
+assert.equal(steps.length,1);
+assert.equal(steps[0].body.address_id,1);
+assert.equal(steps[0].body.asp_nr,0);
+clearCustomerDraft(nr);
+setDraftLink(nr,locals[0],{...linkValues(locals[0]),api_id:'b'.repeat(32)});
+assert.equal(buildDraftPlan(nr).steps[0].body.changes.length,1);
+setDraftLink(nr,locals[0],{...linkValues(locals[0]),asp_nr:1});
+assert.throws(()=>buildDraftPlan(nr),/AnsNr 0 · AnspNr 1/);
+assert.match(renderComparisonRow(nr),/Mehrere Bridge-Adressen verwenden dieselbe Kombination/);
 assert.equal(networkCalls.length,0);
+''')
+
+    def test_unknown_contact_stays_separate_from_known_contacts_and_missing_number(self):
+        self.run_js(r'''
+const nr = '10001';
+searchData[nr] = {
+  django:{addresses:[{id:1,erp_ans_nr:0,erp_asp_nr:7},{id:2,erp_ans_nr:0,erp_asp_nr:null}]},
+  microtech:{addresses:[{ans_nr:0,contacts:[{asp_nr:0}]}]},
+};
+const groups = addressComparisonGroups(nr);
+assert.equal(groups.length,3);
+assert.equal(groups[0].django.length,0);
+assert.equal(groups[0].detail,'AnsNr 0 · AnspNr 0');
+assert.equal(groups[1].django[0].id,2);
+assert.equal(groups[1].detail,'AnsNr 0 · AnspNr —');
+assert.equal(groups[2].django[0].id,1);
+assert.equal(groups[2].microtech.length,0);
+assert.match(groups[2].detail,/AnspNr 7 · nicht in Microtech gefunden/);
+assert.doesNotMatch(renderContactGroups(nr,[groups[1]]),/data-transfer="from-microtech"/);
+assert.equal(availableAddressIds(nr,'microtech').length,0);
 ''')
 
     def test_shopware_id_is_plain_selectable_text(self):
@@ -2620,6 +2672,26 @@ for (const [action, source, target, id, endpoint] of [
 }
 ''')
 
+    def test_microtech_copies_are_staged_per_contact(self):
+        self.run_js(r'''
+const nr = '31560';
+searchData[nr] = {microtech:{erp_nr:nr,addresses:[{ans_nr:0,contacts:[{asp_nr:0},{asp_nr:1}]}]}};
+const card = {dataset:{erpNr:nr,addressId:'0',contactId:'0'},querySelector:()=>null};
+const button = {dataset:{transfer:'from-microtech'},isConnected:true,closest:()=>card};
+reviewAssignment = async () => true;
+await transferMergeAddress(button);
+const groups = addressComparisonGroups(nr);
+const staged = i => renderContactGroups(nr,[groups[i]]).includes('data-transfer="from-microtech" aria-pressed="true"');
+assert.ok(staged(0));
+assert.ok(!staged(1));
+card.dataset.contactId = '1';
+await transferMergeAddress(button);
+assert.deepEqual(buildDraftPlan(nr).steps.map(step=>step.body.asp_nr), [0,1]);
+await transferMergeAddress(button);
+assert.deepEqual(buildDraftPlan(nr).steps.map(step=>step.body.asp_nr), [0]);
+assert.equal(networkCalls.length,0);
+''')
+
     def test_explicit_pair_selects_the_same_contact_by_number_or_checkbox(self):
         self.run_js(r'''
 const nr = '10001';
@@ -2647,7 +2719,7 @@ assert.equal(local.erp_asp_nr,1);
 assert.equal(postal.contacts[1].is_default,false);
 ''')
 
-    def test_duplicate_secondary_address_is_released_with_the_new_link_even_if_numbers_were_cleared(self):
+    def test_distinct_secondary_contact_can_be_kept_or_removed_separately(self):
         self.run_js(r'''
 const nr = '31560', sw = 'a'.repeat(32), defaults = {is_shipping:true,is_invoice:true};
 const extra = {id:11,erp_ans_nr:0,erp_asp_nr:0};
@@ -2662,21 +2734,22 @@ searchData[nr] = {
 for (const clear of [false,true]) {
   clearCustomerDraft(nr);
   setDraftLink(nr,main,{...linkValues(main),api_id:sw});
-  assert.throws(()=>buildDraftPlan(nr),/AnsNr 0/);
+  assert.deepEqual(buildDraftPlan(nr).steps[0].body.deletions,[]);
   if (clear) setDraftLink(nr,extra,{api_id:'',ans_nr:null,asp_nr:null});
   assert.deepEqual(availableAddressIds(nr,'django'),['11']);
   assert.equal(availableAddressIds(nr,'microtech').length,0);
   assert.equal(availableAddressIds(nr,'shopware').length,0);
   toggleAddr({checked:true,value:'11'},nr,'django');
   const steps = buildDraftPlan(nr).steps;
-  assert.equal(steps.length,1);
+  assert.equal(steps.length,2);
   assert.equal(steps[0].endpoint,'update-ids');
   const {action,changes,deletions} = steps[0].body;
   assert.equal(action,'save_address_link_batch');
   assert.deepEqual(changes,[{address_id:12,previous:linkValues(main),api_id:sw,ans_nr:0,asp_nr:1}]);
-  assert.deepEqual(deletions,[{address_id:11,previous:{api_id:'',ans_nr:0,asp_nr:0}}]);
+  assert.deepEqual(deletions,[]);
+  assert.deepEqual(steps[1],{endpoint:'delete-addresses',body:{erp_nr:nr,address_ids:[11]}});
   toggleAddr({checked:false,value:'11'},nr,'django');
-  assert.throws(()=>buildDraftPlan(nr),/AnsNr 0|beide Microtech-Nummern/);
+  if (clear) assert.throws(()=>buildDraftPlan(nr),/beide Microtech-Nummern/);
 }
 assert.equal(networkCalls.length,0);
 ''')
@@ -3224,7 +3297,7 @@ const html = render();
 assert.match(html, /<small data-saved="Optional">Optional<\/small>/);
 assert.doesNotMatch(html, /Kein Standard|contact-warning|has-conflict/);
 assert.equal((html.match(/postal-person-check/g)||[]).length,2);
-assert.equal((html.match(/data-system="microtech"/g)||[]).length,1);
+assert.equal((html.match(/data-system="microtech"/g)||[]).length,2);
 postal.contacts[1].is_default = true;
 stageContact({dataset:{erpNr:'10001',ansNr:'3',aspNr:'1'}});
 assert.equal(buildDraftPlan('10001').steps[0].body.confirmation.clear,true);
@@ -3257,16 +3330,18 @@ let groups = addressComparisonGroups('10001');
 const card = (i, system) => comparisonAddressCard('10001', system, groups[i][system][0]);
 const standardCount = (i, system) => (card(i, system).match(/contact-role active/g)||[]).length;
 assert.equal(standardCount(0, 'django'), 2);
-assert.equal(standardCount(0, 'microtech'), 2);
+assert.equal(standardCount(0, 'microtech'), 0);
+assert.equal(standardCount(1, 'microtech'), 2);
 assert.ok(card(0, 'microtech').includes('In microtech ist Grace Standard'));
 assert.ok(card(0, 'microtech').indexOf('contact-warning') < card(0, 'microtech').indexOf('contact-person'));
-const list = card(0, 'microtech').split('<section class="postal-contacts"')[1].split('</section>')[0];
-assert.equal((list.match(/postal-person-check/g)||[]).length, 2);
+const list = card(1, 'microtech').split('<section class="postal-contacts"')[1].split('</section>')[0];
+assert.equal((list.match(/postal-person-check/g)||[]).length, 1);
 assert.match(list, /checked\s+data-erp-nr="10001" data-ans-nr="0" data-asp-nr="2"/);
 assert.ok(list.includes('In der Bridge übernehmen'));
-assert.ok(list.indexOf('Grace') < list.indexOf('Ada'));
-assert.equal(groups.length,2);
-assert.match(card(1, 'microtech'), /checked\s+data-erp-nr="10001" data-ans-nr="1" data-asp-nr="0"/);
+assert.ok(list.includes('Grace'));
+assert.ok(!list.includes('Ada'));
+assert.equal(groups.length,3);
+assert.match(card(2, 'microtech'), /checked\s+data-erp-nr="10001" data-ans-nr="1" data-asp-nr="0"/);
 assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
 assert.ok(!renderComparisonRow('10001').includes('>Standard-Ansprechpartner<'));
 const contacts = searchData['10001'].microtech.addresses[0].contacts;
@@ -3284,12 +3359,12 @@ assert.ok(!renderComparisonRow('10001').includes('contact-agreement'));
 contacts[0].is_default = contacts[1].is_default = false;
 groups = addressComparisonGroups('10001');
 assert.ok(card(0, 'microtech').includes('Kein Standard in microtech'));
-assert.equal(standardCount(0, 'microtech'), 2);
+assert.equal(standardCount(0, 'microtech'), 0);
 contacts[0].is_default = true;
 groups = addressComparisonGroups('10001');
 assert.ok(!card(0, 'microtech').includes('contact-warning'));
 assert.ok(renderComparisonRow('10001').includes('contact-agreement'));
-assert.equal(groups.length,2);
+assert.equal(groups.length,3);
 ''')
 
     def test_address_comparison_groups_microtech_contacts_with_their_bridge_mapping(self):
@@ -3316,23 +3391,25 @@ searchData = {
   },
 };
 const groups = addressComparisonGroups('10001');
-assert.equal(groups.length, 2);
+assert.equal(groups.length, 3);
 assert.equal(groups[0].detail, 'AnsNr 0 · AnspNr 0');
 assert.equal(groups[0].shopware[0].id, 'sw-billing');
 assert.equal(groups[0].django[0].id, 11);
 assert.equal(groups[0].microtech[0].contacts.length, 1);
-assert.equal(groups[1].detail, 'AnsNr 1 · AnspNr 0');
-assert.equal(groups[1].django[0].id, 12);
+assert.equal(groups[1].detail, 'AnsNr 0 · AnspNr 1');
+assert.equal(groups[1].django.length, 0);
+assert.equal(groups[2].detail, 'AnsNr 1 · AnspNr 0');
+assert.equal(groups[2].django[0].id, 12);
 const microtechHtml = comparisonAddressCard('10001', 'microtech', groups[0].microtech[0]);
 assert.ok(!microtechHtml.includes('addr-cb-'));
 assert.ok(microtechHtml.includes('data-asp-nr="0"'));
-assert.equal((microtechHtml.match(/postal-person-check/g)||[]).length, 2);
+assert.equal((microtechHtml.match(/postal-person-check/g)||[]).length, 1);
 assert.doesNotMatch(microtechHtml, /<select|Zugeordnete Bridge-Adresse/);
 assert.ok(microtechHtml.indexOf('Britta Heidel') < microtechHtml.indexOf('Beispiel GmbH'));
 assert.ok(addressGroupShopwareIdStatus(groups[0]).includes('SW6-Adress-ID ✓ identisch'));
 assert.ok(microtechHtml.includes('Britta Heidel'));
-assert.equal(microtechHtml.split('<section class="postal-contacts')[0].includes('Max Mustermann'), false);
-assert.ok(microtechHtml.includes('Max Mustermann'));
+assert.ok(!microtechHtml.includes('Max Mustermann'));
+assert.ok(comparisonAddressCard('10001', 'microtech', groups[1].microtech[0]).includes('Max Mustermann'));
 assert.doesNotMatch(microtechHtml, /microtech-number-pair|Microtech-Kennung|contact-footer/);
 assert.ok(microtechHtml.includes('<small>AnspNr 0</small>'));
 assert.match(microtechHtml, /<span>AnsNr 0<\/span>\s*<span>AnspNr 0<\/span>/);
@@ -3345,7 +3422,7 @@ assert.ok(shopwareHtml.includes('from-shopware'));
 assert.ok(shopwareHtml.includes('arrow_forward'));
 const comparisonHtml = renderComparisonRow('10001');
 assert.ok(comparisonHtml.includes('comparison-matrix'));
-assert.equal((comparisonHtml.match(/comparison-address-cell/g) || []).length, 6);
+assert.equal((comparisonHtml.match(/comparison-address-cell/g) || []).length, 9);
 assert.ok(!comparisonHtml.includes('Stammdaten'));
 const account = comparisonHtml.indexOf('<h3>Konto</h3>');
 const addresses = comparisonHtml.indexOf('<h3>Adressen</h3>');
@@ -3408,12 +3485,14 @@ const html = renderComparisonRow('10001');
 assert.ok(html.includes('data-contact-id="54"'));
 assert.ok(html.includes('data-asp-nr="53"'));
 assert.ok(html.includes('In microtech ist Grace Standard'));
-assert.equal(addressComparisonGroups('10001').length,1);
-assert.equal((html.match(/postal-person-check/g)||[]).length, 55);
+assert.equal(addressComparisonGroups('10001').length,55);
+assert.equal((html.match(/postal-person-check/g)||[]).length, 50);
 searchData['10001'].django.addresses = [];
 searchData['10001'].microtech.addresses[0].is_shipping = false;
 const unlinked = renderComparisonRow('10001');
-assert.equal((unlinked.match(/postal-person-check/g)||[]).length, 55);
+assert.equal((unlinked.match(/postal-person-check/g)||[]).length, 50);
+showMoreAddressGroups({dataset:{erpNr:'10001'}});
+assert.equal((elements.get('row-10001').outerHTML.match(/postal-person-check/g)||[]).length, 55);
 assert.ok(unlinked.includes('data-contact-id="53"'));
 ''')
 

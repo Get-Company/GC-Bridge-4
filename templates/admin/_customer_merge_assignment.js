@@ -70,6 +70,10 @@ async function confirmAddressCopy(button, source, target) {
   return confirmed && button.isConnected && !button.disabled;
 }
 
+function addressCopyKey(action, addressId, contactId) {
+  return action + ':' + addressId + (action === 'from-microtech' ? ':' + (contactId ?? '') : '');
+}
+
 async function transferMergeAddress(button) {
   const card = button.closest('[data-system][data-address-id]');
   const {erpNr, addressId, contactId} = card.dataset;
@@ -82,7 +86,7 @@ async function transferMergeAddress(button) {
     'to-microtech': ['GC-Bridge', 'Microtech', 'transfer-microtech-address', {direction:'export', erp_nr:erpNr, address_id:Number(addressId)}],
   };
   const [source, target, endpoint, body] = routes[action];
-  const copies = customerDraft(erpNr).copies, key = action + ':' + addressId;
+  const copies = customerDraft(erpNr).copies, key = addressCopyKey(action, addressId, contactId);
   if (copies[key]) delete copies[key];
   else if (await confirmAddressCopy(button, source, target)) copies[key] = {endpoint,body};
   else return;

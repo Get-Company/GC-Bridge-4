@@ -1437,14 +1437,12 @@ class CustomerIdUpdateService(BaseService):
         return {"old_api_id": old_api_id, "new_api_id": new_api_id}
 
     @staticmethod
-    def _check_postal_assignment(address: Address, ans_nr: int | None) -> None:
-        # Both manual editors lock the customer before checking the customer-scoped AnsNr.
+    def _check_contact_assignment(address: Address, ans_nr: int | None, asp_nr: int | None) -> None:
         if ans_nr is not None and Address.objects.filter(
-            customer=address.customer, erp_ans_nr=ans_nr,
+            customer=address.customer, erp_ans_nr=ans_nr, erp_asp_nr=asp_nr,
         ).exclude(pk=address.pk).exists():
             raise ValueError(
-                f"AnsNr {ans_nr} ist bereits zugeordnet. Bitte die Shopware-Adressen abgleichen "
-                "und bei gleicher Anschrift Lieferung und Rechnung in einer Zeile setzen."
+                f"AnsNr {ans_nr} · AnspNr {asp_nr if asp_nr is not None else '—'} ist bereits zugeordnet."
             )
 
     @transaction.atomic
@@ -1494,18 +1492,21 @@ class CustomerIdUpdateService(BaseService):
                 raise ValueError("Ungültige AnsNr oder AnspNr.")
             pending[pk] = {"api_id": api_id, "ans_nr": ans, "asp_nr": asp}
         ids = [row["api_id"] for row in pending.values() if row["api_id"]]
+        # Check the final pairs so a swap is valid and different contacts can
+        # share a postal address. Unchanged rows still reserve their own pair.
+        assigned = {
+            (a.erp_ans_nr, a.erp_asp_nr) for pk, a in addresses.items() if pk not in pending
+        }
         for pk, row in pending.items():
             previous = addresses[pk]
-            ans = row["ans_nr"]
-            if not row["api_id"] and (ans is None or row["asp_nr"] is None):
+            ans, asp = row["ans_nr"], row["asp_nr"]
+            if not row["api_id"] and (ans is None or asp is None):
                 moved = (previous.api_id or "").strip().lower().replace("-", "") in ids
-                if not moved or (ans, row["asp_nr"]) != (previous.erp_ans_nr, previous.erp_asp_nr):
+                if not moved or (ans, asp) != (previous.erp_ans_nr, previous.erp_asp_nr):
                     raise ValueError("Eine SW6-Adress-ID oder beide Microtech-Nummern müssen gesetzt bleiben.")
-            if ans is not None and any(
-                other_id != pk and pending.get(other_id, {}).get("ans_nr", other.erp_ans_nr) == ans
-                for other_id, other in addresses.items()
-            ):
-                raise ValueError(f"AnsNr {ans} ist bereits zugeordnet. Bitte nur eine Zeile verwenden.")
+            if ans is not None and (ans, asp) in assigned:
+                raise ValueError(f"AnsNr {ans} · AnspNr {asp if asp is not None else '—'} ist bereits zugeordnet.")
+            assigned.add((ans, asp))
         if len(set(ids)) != len(ids):
             raise ValueError("SW6-Adress-ID mehrfach zugeordnet.")
         # Release only the reviewed keys inside the transaction so swaps work in either order.
@@ -1541,7 +1542,7 @@ class CustomerIdUpdateService(BaseService):
         ans, asp = numbers["ans_nr"], numbers["asp_nr"]
         if not api_id and (ans is None or asp is None):
             raise ValueError("Eine SW6-Adress-ID oder beide Microtech-Nummern müssen gesetzt bleiben.")
-        self._check_postal_assignment(address, ans)
+        self._check_contact_assignment(address, ans, asp)
         if move_from is not None:
             if type(move_from) is not int or move_from == address_id or not api_id:
                 raise ValueError("Ungültige Quelladresse.")
@@ -1653,7 +1654,7 @@ class CustomerIdUpdateService(BaseService):
             or (role and ans_nr != address.erp_ans_nr)
         ):
             raise ValueError("Die Bridge-Zuordnung hat sich geändert. Bitte erneut prüfen.")
-        self._check_postal_assignment(address, ans_nr)
+        self._check_contact_assignment(address, ans_nr, asp_nr)
 
         with microtech_connection() as client:
             remote = Upsert._customer_from_result(client.request_customer(erp_nr))
@@ -2344,7 +2345,7 @@ class CustomerSyncDirectionService(BaseService):
                 not target or ids._shopware_uuid(target.api_id, "Adress-ID") != sw_id
                 or (target.erp_ans_nr, target.erp_asp_nr) != (ans, asp)
                 or target.erp_nr not in (None, int(erp_nr))
-                or any(a.pk != address_id and a.erp_ans_nr == ans for a in addresses)
+                or any(a.pk != address_id and (a.erp_ans_nr, a.erp_asp_nr) == (ans, asp) for a in addresses)
             ):
                 raise ValueError(stale)
             ids._check_address_link(address_id, sw_id)
@@ -2386,7 +2387,7 @@ class CustomerSyncDirectionService(BaseService):
                     or address.erp_ans_nr is None or target.get("ans_nr") != address.erp_ans_nr
                     or target.get("asp_nr") != address.erp_asp_nr):
                 raise ValueError("Die Zuordnung hat sich geändert. Bitte erneut prüfen.")
-            CustomerIdUpdateService._check_postal_assignment(address, address.erp_ans_nr)
+            CustomerIdUpdateService._check_contact_assignment(address, address.erp_ans_nr, address.erp_asp_nr)
         role = "shipping" if "shipping" in targets else "billing"
         selected = targets[role]
         paired = targets["billing"] if len(targets) == 2 else None

@@ -144,11 +144,13 @@ function stageContact(input) {
   }
   delete d.contacts[ansNr];
   const row = projectedCustomer(nr);
-  const linked = bridgeContactTargets(nr,postal,row);
+  const candidates = bridgeContactTargets(nr,postal,row);
+  const matching = candidates.filter(a => String(a.erp_ans_nr) === ansNr && String(a.erp_asp_nr) === aspNr);
+  const linked = matching.length ? matching : candidates;
   const required = row.microtech.addresses.some(a=>String(a.ans_nr)===ansNr && (a.is_shipping || a.is_invoice));
   if (linked.length>1) {
     renderRowCells(nr);
-    return alert('Bitte zuerst die doppelte Zuordnung dieser Anschrift lösen.');
+    return alert('Bitte zuerst die Bridge-Adresse für diesen Ansprechpartner eindeutig zuordnen.');
   }
   const target = linked[0];
   const active = current.length===1 && String(current[0].asp_nr)===aspNr;
@@ -199,8 +201,10 @@ function buildDraftPlan(nr) {
   const changes = Object.values(d.links).filter(link => !removing(link.address_id));
   // Only release keys needed by this batch. Unrelated deletions (including
   // former defaults) must wait until the other operations have succeeded.
+  const sameContact = (link, address) => link.ans_nr != null && link.ans_nr === address.erp_ans_nr
+    && link.asp_nr === (address.erp_asp_nr ?? null);
   const release = (original.django?.addresses || []).filter(a => removing(a.id) && changes.some(link =>
-    (link.ans_nr != null && link.ans_nr === a.erp_ans_nr) ||
+    sameContact(link, a) ||
     (link.api_id && canonicalShopwareId(link.api_id) === canonicalShopwareId(a.api_id))));
   if (release.some(a => a.is_shipping || a.is_invoice))
     throw Error('Bitte zuerst die neue Standardadresse speichern. Die bisherige Standardadresse ist noch geschützt.');
@@ -221,8 +225,8 @@ function buildDraftPlan(nr) {
     for (const other of locals) {
       if (other.id === link.address_id || removing(other.id)) continue;
       if (id && canonicalShopwareId(other.api_id) === id) throw Error('SW6-ID bereits vergeben · Bridge-Adresse ' + other.id);
-      if (link.ans_nr != null && other.erp_ans_nr === link.ans_nr)
-        throw Error('AnsNr ' + link.ans_nr + ' ist bereits der Bridge-Adresse ' + other.id + ' zugeordnet.');
+      if (sameContact(link, other))
+        throw Error(`AnsNr ${link.ans_nr} · AnspNr ${link.asp_nr ?? '—'} ist bereits der Bridge-Adresse ${other.id} zugeordnet.`);
     }
   }
   if (changes.length) update({action:'save_address_link_batch',customer_id:row.django.id,changes,

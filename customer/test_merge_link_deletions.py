@@ -33,7 +33,19 @@ class MergeLinkDeletionTest(TestCase):
         return customer_update_ids_api(request)
 
     @patch("customer.views._backfill_orders_after_mapping", return_value={})
+    def test_different_contact_survives_linking_the_standard_address(self, backfill):
+        self.assertEqual(self.submit([]).status_code, 200)
+        self.extra.refresh_from_db()
+        self.main.refresh_from_db()
+        self.assertEqual(self.main.api_id, self.link["api_id"])
+        self.assertEqual(self.extra.erp_asp_nr, 0)
+        backfill.assert_called_once_with(self.main.pk)
+
+    @patch("customer.views._backfill_orders_after_mapping", return_value={})
     def test_only_the_reviewed_secondary_address_is_removed(self, backfill):
+        self.extra.erp_asp_nr = 1
+        self.extra.save()
+        self.remove["previous"]["asp_nr"] = 1
         self.assertEqual(self.submit([]).status_code, 400)
         self.assertEqual(self.submit([self.remove]).status_code, 200)
         self.main.refresh_from_db()
